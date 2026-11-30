@@ -25,40 +25,48 @@ export function opsFor(section) {
 }
 
 // Asks first (the app's confirm dialog). Its Confirm runs
-// `<mod>.discard:<token>`, which reaches one copy of the mod, not always
+// `<mod>.<verb>:<token>`, which reaches one copy of the mod, not always
 // the one that asked (another tab's, while the app's focus lags): what the
-// discard is goes in shared "gitview.discards" by token, so whichever copy
+// action is goes in shared "gitview.discards" by token, so whichever copy
 // hears it does it, once. A token without its record (cancelled long ago,
-// or made up) does nothing.
+// or made up) does nothing. `verb`: "discard", or "dismiss" (a review's).
 const DISCARD_MS = 10 * 60 * 1000;
-export function confirmDiscard(mod, what, payload) {
+export function confirmAsk(mod, { title, detail, verb }, payload) {
   const token = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
   const now = Date.now();
   const all = Object.fromEntries(Object.entries(shared("gitview.discards") ?? {}).filter(([, r]) => now - r.at < DISCARD_MS));
-  setShared("gitview.discards", { ...all, [token]: { mod, at: now, payload } });
-  tracer().line("state", { discardAsk: token, what: String(what).slice(0, 200) });
+  setShared("gitview.discards", { ...all, [token]: { mod, verb, at: now, payload } });
+  tracer().line("state", { [`${verb}Ask`]: token, what: String(detail).slice(0, 200) });
   openOverlay({
     mod: "confirm",
     kind: "dialog",
     modal: true,
     width: 420,
     height: 190,
-    props: { title: "Discard changes?", detail: `${what}: this can't be undone.`, command: { name: `${mod}.discard:${token}` } },
+    props: { title, detail, command: { name: `${mod}.${verb}:${token}` } },
   });
 }
 
-// The discard a `discard:<token>` command confirms (taken: it runs once),
-// or null.
-export function takeDiscard(mod, command) {
-  const token = command.slice("discard:".length);
+export function confirmDiscard(mod, what, payload) {
+  confirmAsk(mod, { title: "Discard changes?", detail: `${what}: this can't be undone.`, verb: "discard" }, payload);
+}
+
+// The action a `<verb>:<token>` command confirms (taken: it runs once), or
+// null.
+export function takeConfirmed(mod, command) {
+  const verb = command.slice(0, command.indexOf(":"));
+  const token = command.slice(verb.length + 1);
   const all = { ...(shared("gitview.discards") ?? {}) };
   const rec = token ? all[token] : null;
-  tracer().line("state", { discardConfirm: token, found: Boolean(rec && rec.mod === mod) });
-  if (!rec || rec.mod !== mod || Date.now() - rec.at > DISCARD_MS) return null;
+  tracer().line("state", { [`${verb}Confirm`]: token, found: Boolean(rec && rec.mod === mod && rec.verb === verb) });
+  if (!rec || rec.mod !== mod || rec.verb !== verb || Date.now() - rec.at > DISCARD_MS) return null;
   delete all[token];
   setShared("gitview.discards", all);
   return rec.payload;
 }
+
+// The discard a `discard:<token>` command confirms.
+export const takeDiscard = takeConfirmed;
 
 // The send dialog for a repo's notes (`key`: shared.js notesKey). Resolves
 // false when there are none.

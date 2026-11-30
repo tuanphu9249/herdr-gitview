@@ -3,7 +3,9 @@
 // by a promise another callback resolved can run in another copy's turn,
 // where it's null; the diff pane lost 1 move in 8 to that): the Changes
 // panel (the layout's `changes` slot) or cmd-g's tab of its own (the list's
-// props {cwd, on, space, tab, own}, the diff pane's {space, own}).
+// props {cwd, on, space, tab, own}, the diff pane's {space, own}); a
+// review's tab (this fork) is the same with `review` in both props and `tab`
+// in the diff pane's.
 // Everything that differs between the two is here, so the mods never ask
 // "am I the panel?". Shared (linked; install copies it).
 
@@ -150,9 +152,11 @@ class PanelCycle {
 // ---- the diff pane ---------------------------------------------------------------
 
 // Opened by the panel in a tab ({tab}): it has × and gives way to
-// herdr-nvim's nvim. In cmd-g's tab ({space, own}): half the tab, kept.
+// herdr-nvim's nvim. In cmd-g's tab ({space, own}): half the tab, kept. In a
+// review's tab ({tab, space, review}): the same, the tab named by its props.
 const panelPane = (p) => ({ tab: () => p.tab ?? null, closeButton: true, closesForHerdrNvim: true });
 const tabPane = (p) => ({ tab: () => ownTab(p.space ?? null), closeButton: false, closesForHerdrNvim: false });
+const reviewPane = (p) => ({ tab: () => p.tab ?? null, closeButton: false, closesForHerdrNvim: false });
 
 // `p`: the copy's props, from its init.
-export const panePlacement = (p) => (p?.own ? tabPane(p) : panelPane(p ?? {}));
+export const panePlacement = (p) => (p?.review ? reviewPane(p) : p?.own ? tabPane(p) : panelPane(p ?? {}));

@@ -9,14 +9,28 @@ import { MODES } from "./modes.js";
 import { PASS, actionFor, chipsOf, toggleKeys } from "./keymap.js";
 import { takeKeyboard } from "./modkit.js";
 
-// The keys every view has.
+const reviewing = (v) => v.reviewing();
+
+// The keys every view has. S and X are a review's (this fork): outside a
+// review they are left to the app.
 const EVERYWHERE = [
-  { caps: ["p"], label: "send notes", rank: 9, on: { p: (v, cx) => v.send(cx) } },
+  { caps: ["S"], label: "submit the review", rank: 0.5, when: reviewing, on: { S: (v, cx) => (v.reviewing() ? v.reviewSubmit(cx) : PASS) } },
+  { caps: ["X"], label: "dismiss the review", rank: 8.9, when: reviewing, on: { X: (v, cx) => (v.reviewing() ? v.reviewDismiss(cx) : PASS) } },
+  { caps: ["p"], label: "send notes", rank: 9, when: (v) => !v.reviewing(), on: { p: (v, cx) => v.send(cx) } },
   { caps: ["r"], label: "refresh", on: { r: (v, cx) => v.refresh(cx) } },
   { caps: ["?"], label: "all keys", on: { "?": (v) => showKeys(v) } },
 ];
 
-const tables = (view) => [MODES[view.mode].keys, EVERYWHERE];
+// The Submit form's (reviewbar.js), while it is open: before every other key.
+const FORM = [
+  { caps: ["1"], label: "approve", rank: 0.1, on: { 1: (v) => v.pickVerdict("approve") } },
+  { caps: ["2"], label: "request changes", rank: 0.2, on: { 2: (v) => v.pickVerdict("changes") } },
+  { caps: ["tab"], label: "summary", rank: 0.3, on: { tab: (v) => v.summaryInput.focus() } },
+  { caps: ["enter"], label: "send", rank: 0.4, on: { enter: (v, cx) => v.reviewSend(cx) } },
+  { caps: ["escape"], label: "cancel", rank: 0.5, on: { escape: (v, cx) => v.closeReviewForm(cx) } },
+];
+
+const tables = (view) => [...(view.reviewForm ? [FORM] : []), MODES[view.mode].keys, EVERYWHERE];
 
 // Returns false for keys it leaves to the app.
 export function handleKey(view, e, cx) {
@@ -47,6 +61,9 @@ export function runCommand(view, command, cx) {
     } else if (view.afterFocus === "filter") {
       view.afterFocus = null;
       view.filterInput.focus();
+    } else if (view.afterFocus === "summary") {
+      view.afterFocus = null;
+      view.summaryInput.focus();
     } else takeKeyboard(view, cx);
   }
   // cmd-shift-g showed the panel: the keyboard and the app's focus (its
@@ -58,6 +75,7 @@ export function runCommand(view, command, cx) {
   } else if (command === "focus:panel") {
     if (view.cycle) view.focusList(cx);
   } else if (what === "discard") view.discardConfirmed(command, cx);
+  else if (what === "dismiss") view.dismissConfirmed(command, cx);
   else if (what === "key") view.key(keyEvent(arg), cx);
   else if (what === "file") view.selectPath(arg, cx);
   else if (what === "commit") {

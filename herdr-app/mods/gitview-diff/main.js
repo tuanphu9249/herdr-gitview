@@ -27,6 +27,8 @@ import { addNote, answerIn, ask, blameOn, cursorIn, diffSide, diffWs, liveView, 
 import { diffPane } from "./layout.js";
 import { Flash, Loads, commandLoop, debounced, keyEvent, keyName, takeKeyboard } from "./modkit.js";
 import { panePlacement } from "./placement.js";
+import { anchorOf, placeNotes, scopeKey } from "./reviewmode.js";
+import { addComment, evaluateFile, removeComment, reviewIn, reviewOn } from "./reviewstore.js";
 import { editorLabel, knowEditor, openNvim } from "./nvim.js";
 import { Scroller } from "./scroller.js";
 import { diffHeader, footer } from "./chrome.js";
@@ -54,6 +56,8 @@ const inDiff = (run) => (v, cx) => (v.notDiff() ? v.flash.set("that works in Dif
 const moving = (run) => (v, cx) => (v.inPreview() ? v.flash.set("that works in Diff: m switches") : v.ready() ? run(v, cx) : null);
 const diffShown = (v) => !v.notDiff();
 const blaming = (v) => v.inBlame();
+// The tab is a review's (this fork): notes are its comments.
+const reviewing = (v) => reviewOn(v.tab());
 
 // The pane's keys (keymap.js): the handling, the footer's keycaps and the
 // keys card.
@@ -61,6 +65,7 @@ const KEYS = [
   { caps: ["j", "k"], label: "move", on: { j: moving((v) => v.line(1)), down: moving((v) => v.line(1)), k: moving((v) => v.line(-1)), up: moving((v) => v.line(-1)) } },
   { caps: ["pageup", "pagedown"], label: "a page", on: { pagedown: moving((v) => v.line(v.page())), space: moving((v) => v.line(v.page())), pageup: moving((v) => v.line(-v.page())) } },
   { caps: ["g", "G"], label: "top / bottom", on: { g: moving((v) => v.line(-Infinity)), home: moving((v) => v.line(-Infinity)), G: moving((v) => v.line(Infinity)), end: moving((v) => v.line(Infinity)) } },
+  { caps: ["S"], label: "submit the review", rank: 0.5, when: reviewing, on: { S: (v, cx) => v.askReview("review-submit", cx) } },
   { caps: ["s"], label: "stage", rank: 1, on: { s: (v, cx) => v.act("stage", cx) } },
   { caps: ["u"], label: "unstage", rank: 2, on: { u: (v, cx) => v.act("unstage", cx) } },
   { caps: ["m"], label: (v) => v.modes().join(" / "), rank: 4, when: (v) => v.modes().length > 1, on: { m: (v, cx) => v.cycleMode(cx) } },
@@ -72,7 +77,8 @@ const KEYS = [
   { caps: ["|"], label: "side by side", rank: 7.5, when: diffShown, on: { "|": (v, cx) => v.toggleSide(cx) } },
   { caps: ["w"], label: "hide whitespace changes", rank: 7.6, when: diffShown, on: { w: (v, cx) => v.toggleWs(cx) } },
   { caps: ["x"], label: "discard", rank: 8, on: { x: (v, cx) => v.act("discard", cx) } },
-  { caps: ["p"], label: "send notes", rank: 9, on: { p: (v, cx) => v.send(cx) } },
+  { caps: ["X"], label: "dismiss the review", rank: 8.9, when: reviewing, on: { X: (v, cx) => v.askReview("review-dismiss", cx) } },
+  { caps: ["p"], label: "send notes", rank: 9, when: (v) => !reviewing(v), on: { p: (v, cx) => v.send(cx) } },
   { caps: ["r"], label: "reload", on: { r: (v, cx) => v.reload(cx) } },
   { caps: ["escape"], label: (v) => (v.blameTrail.length ? "back to the later blame" : "clear the selection"), on: { escape: (v, cx) => v.escape(cx) } },
   { caps: ["escape"], label: "back", rank: 4.6, when: (v) => v.inBlame() && v.blameTrail.length > 0, on: {} },
@@ -101,6 +107,7 @@ export default class GitDiff extends View {
     this.composer = TextareaState.new({ placeholder: "Note for the agent", rows: 3 });
     this.composer.on("submit", (_e, cx) => this.saveNote(this.composer.value(), cx));
     this.view = null; // what's shown (a view from the list), null: nothing
+    this.reviewAdopted = 0; // the review's `adopted`, as last seen (reviewsession.js)
     this.seq = 0; // the stored view's seq and showing, as last seen
     this.showing = 0;
     this.diff = EMPTY;
@@ -190,6 +197,13 @@ export default class GitDiff extends View {
     if (blameOn() !== this.blameMode) {
       this.blameMode = blameOn();
       if (this.wantsBlame()) this.loadBlame(cx);
+    }
+    // The review's comments arrived (or were read again): the shown diff's
+    // notes are looked at.
+    const adopted = reviewIn(this.tab())?.adopted ?? 0;
+    if (adopted !== this.reviewAdopted) {
+      this.reviewAdopted = adopted;
+      if (this.diffView && sameFile(this.diffView, this.view)) this.reviewLook(this.diffView, this.diff);
     }
     const stored = viewIn(this.tab());
     if ((stored?.seq ?? 0) === this.seq) return;
@@ -520,6 +534,7 @@ export default class GitDiff extends View {
       this.diff = diff;
       this.diffView = view;
       this.lastBody = "diff";
+      this.reviewLook(view, diff);
       const n = diff.rows.length;
       if (line || !keep || another) {
         const at = line ? diff.rows.findIndex((r) => r.n === line) : diff.rows.findIndex((r) => r.k === "add" || r.k === "del");
@@ -791,6 +806,7 @@ export default class GitDiff extends View {
     const v = this.view;
     if (!v) return;
     if (this.notDiff()) return this.flash.set("notes work in Diff: m switches");
+    if (reviewOn(this.tab())) return this.annotateReview(v);
     if (v.commit || baseSection(v.section)) return this.flash.set("notes work on staged/unstaged changes only");
     const [a, b] = this.selection() ?? [this.cursor, this.cursor];
     const range = this.sbs() ? diffs.noteRangeOf(this.diff, rowsOf(this.pairs(), a, b)) : diffs.noteRange(this.diff, a, b);
@@ -801,17 +817,51 @@ export default class GitDiff extends View {
     this.pendingReveal = { row: b, margin: diffs.COMPOSER + 8, after: true };
   }
 
+  // In a review a note can be written on any diff: on added, context and
+  // removed lines (reviewmode.js anchorOf: removed lines only → the old side).
+  annotateReview(v) {
+    if (reviewIn(this.tab())?.phase !== "ready") return this.flash.set("the review is still loading: write the note in a moment");
+    const [a, b] = this.selection() ?? [this.cursor, this.cursor];
+    const at = this.sbs() ? rowsOf(this.pairs(), a, b) : Array.from({ length: b - a + 1 }, (_, k) => a + k);
+    const anchor = anchorOf(v.path, at.map((i) => this.diff.rows[i]));
+    if (!anchor) return this.flash.set("select some code to note (v or drag)");
+    this.pendingNote = { review: true, anchor, scope: scopeKey(v), start: anchor.line, end: anchor.endLine ?? anchor.line, after: b };
+    this.composer.set_value("");
+    this.composer.focus();
+    this.pendingReveal = { row: b, margin: diffs.COMPOSER + 8, after: true };
+  }
+
   saveNote(value, cx) {
     const text = String(value ?? "").trim();
     const p = this.pendingNote;
-    if (p && text) addNote(this.notesKey(), { file: p.file, section: p.section, cached: p.cached, start: p.start, end: p.end, snippet: p.snippet, text });
+    if (p?.review) {
+      if (text) {
+        const r = addComment(this.tab(), { body: text, anchor: p.anchor }, p.scope);
+        if (!r.ok) this.flash.set(r.why);
+      }
+    } else if (p && text) addNote(this.notesKey(), { file: p.file, section: p.section, cached: p.cached, start: p.start, end: p.end, snippet: p.snippet, text });
     this.pendingNote = null;
     this.anchor = null;
     this.focusHere(cx);
     cx.notify();
   }
 
+  // `S` / `X`: the tab's list does it (it keeps the review), as for s/u/x.
+  askReview(op, cx) {
+    if (!reviewOn(this.tab())) return;
+    this.askList(cx, op, this.view);
+  }
+
+  // The shown diff's rows, for the notes written on it (review mode): they
+  // move with their code or turn outdated (reviewmode.js evaluate).
+  reviewLook(view, diff) {
+    const tab = this.tab();
+    if (this.ws || diff.truncated || diff.binary || diff.error || reviewIn(tab)?.phase !== "ready") return;
+    evaluateFile(tab, view.path, scopeKey(view), diff.rows);
+  }
+
   send(cx) {
+    if (reviewOn(this.tab())) return this.flash.set("in a review the notes go with Submit (S), not to an agent");
     const key = this.notesKey();
     const space = this.space();
     this.loads.run(cx, "send", async () => {
@@ -899,8 +949,20 @@ export default class GitDiff extends View {
 
   // ---- view -----------------------------------------------------------------
 
+  // The review's notes in `of`'s diff, made again only when the comments or
+  // the diff changed (a render comes on every wheel tick).
+  placedNotes(rec, of) {
+    const key = [rec.rev, rec.adopted ?? 0, this.diff, of?.path ?? null];
+    if (!this.placedKey || key.some((k, i) => k !== this.placedKey[i])) {
+      this.placed = of ? placeNotes(rec.comments, of.path, this.diff.rows) : [];
+      this.placedKey = key;
+    }
+    return this.placed;
+  }
+
   // What a render notices, woken in the kick task (never work from render).
   renderLook() {
+    if (this.reviewAdopted !== (reviewIn(this.tab())?.adopted ?? 0)) this.kick();
     if ((viewIn(this.tab())?.seq ?? 0) !== this.seq || isDark(theme().background) !== this.dark || this.loads.panesMoved() || diffSide() !== this.side || diffWs() !== this.ws || blameOn() !== this.blameMode) this.kick();
   }
 
@@ -950,7 +1012,11 @@ export default class GitDiff extends View {
     // A note's card shows on the side it was written on (notes from before
     // `cached` are the unstaged side's).
     const side = noteSide(of);
-    const notes = key && of && side !== null ? notesOf(key).filter((n) => n.file === of.path && Boolean(n.cached) === side) : [];
+    // In a review: the review's comments, found again in this diff by their code.
+    const tab = this.tab();
+    const rec = reviewOn(tab) ? reviewIn(tab) : null;
+    const notes = rec ? this.placedNotes(rec, of)
+      : key && of && side !== null ? notesOf(key).filter((n) => n.file === of.path && Boolean(n.cached) === side) : [];
     // The display rows and their heights only when what they're made of
     // changed (a render comes on every wheel tick and any shared write).
     const pairs = this.sbs() ? this.pairs() : null;
@@ -987,7 +1053,7 @@ export default class GitDiff extends View {
       uiFont: settings().ui_font ?? "Geist",
       onDown: (i, e, cx) => this.down(i, e, cx),
       onMove: (i, cx) => this.over(i, cx),
-      onDeleteNote: (n, cx) => { removeNotes(key, [n.id]); cx.notify(); },
+      onDeleteNote: (n, cx) => { if (n.review) removeComment(tab, n.id); else removeNotes(key, [n.id]); cx.notify(); },
     };
     const display = this.display;
     const modes = this.modes();

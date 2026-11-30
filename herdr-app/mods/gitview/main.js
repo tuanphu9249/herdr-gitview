@@ -16,11 +16,11 @@
 
 import { View } from "gpui-kit";
 import { v_flex, InputState, ScrollHandle, TextareaState } from "gpui-base";
-import { exec, focused, notify, panes, props, settings, shared, theme } from "herdr";
+import { checking, exec, focused, home, notify, panes, props, settings, shared, spaces, theme, writeTextFile } from "herdr";
 import { Tracer, event, run } from "./telemetry.js";
 import { endTerminal, gv, labelled, message, onArgs } from "./engine.js";
 import { diffArgs, isDark, sameFile, sameShown } from "./model.js";
-import { allowed, confirmDiscard, engineSection, sendNotes, takeDiscard } from "./actions.js";
+import { allowed, confirmAsk, confirmDiscard, engineSection, sendNotes, takeConfirmed, takeDiscard } from "./actions.js";
 import { answer, askIn, basePick, cursorIn, handoffIn, hideViewed, setBasePick, setHideViewed, setIgnoredDirs, setViewedMarks, handoffs, liveView, notesKey, notesOf, setHandoff, setTreeMode, setView, treeMode, viewedMarks, viewedSeq, viewIn } from "./shared.js";
 import { diffPane, panelDiffPanes, panelState, herdrNvimPanes } from "./layout.js";
 import { Flash, Loads, commandLoop, debounced, followStamp, stampMoved, watch } from "./modkit.js";
@@ -41,6 +41,12 @@ import { DEFAULT_VIEW, FALLBACK_VIEW, nextView, viewById } from "./views.js";
 import { baseArgs, baseOptions, carries, loadLists, pickOf, resolveBase } from "./bases.js";
 import { SHOWN_MAX, shownBases } from "./viewbar.js";
 import { committedStatus, filesArgs, rangeOf } from "./committed.js";
+import { REVIEW_ID, baseRefs, closeSteps, noteViews, readPlan, viewPlan } from "./reviewmode.js";
+import { newReview, patchReview, removeComment, reviewIn, reviewOn, setReview } from "./reviewstore.js";
+import { createReviewClient } from "./reviewclient.js";
+import { LEASE_MS, ReviewSession } from "./reviewsession.js";
+import { reviewBar, reviewForm } from "./reviewbar.js";
+import { noteItems, removePlainNote } from "./notesview.js";
 
 // exec gives up on a program after 30 s: a commit that took that long may
 // still be running (a slow hook) or have finished.
@@ -54,7 +60,8 @@ export default class GitList extends View {
   init(_props, cx) {
     this.tr = new Tracer("list", () => ({ tab: this.tab(), space: this.ctx?.space }), () => this.traceState());
     this.tr.start(cx);
-    this.place = listPlacement(props()); // props(): read here only (placement.js)
+    const given = props(); // props(): read here only (placement.js)
+    this.place = listPlacement(given);
     this.cycle = this.place.cycle(); // the panel's show/hide (placement.js)
     this.handle = cx.focus_handle();
     this.scroll = new Scroller("gitview-list");
@@ -96,6 +103,24 @@ export default class GitList extends View {
       cx.notify();
     });
     this.filterInput.on("blur", (_e, cx) => { this.filtering = false; cx.notify(); });
+    // A review's Submit form (reviewbar.js): its summary box and the form's
+    // state ({verdict, sending}, null: shut).
+    this.reviewForm = null;
+    this.summaryInput = TextareaState.new({ placeholder: "Summary for the agent (optional)", rows: 3 });
+    this.summaryInput.set_auto_grow(3, 8);
+    this.summaryInput.on("change", (_e, cx) => cx.notify());
+    this.summaryInput.on("submit", (_e, cx) => this.reviewSend(cx));
+    // (`typing` keeps the keys in whichever box has them; the commit box's frame follows `typing` unless this is the one.)
+    this.summaryInput.on("focus", (_e, cx) => {
+      this.typing = true;
+      this.summaryTyping = true;
+      if (!this.viaApp) this.focusList(cx, { then: "summary" });
+      cx.notify();
+    });
+    this.summaryInput.on("blur", (_e, cx) => { this.typing = false; this.summaryTyping = false; cx.notify(); });
+    this.review = null; // ReviewSession, in a review's tab (startReview)
+    this.reviewBase = null; // the review's own base for the Committed view: {ref, label}; the person's picks are not touched
+    this.reviewPlan = null; // reviewmode.js viewPlan
     // The header's menus (viewbar.js): `menu` is the one open ("view", "base").
     // The base picker's search, its list's scroll, its highlighted row, and
     // the lists it shows (bases.js; loaded each time it opens).
@@ -146,6 +171,7 @@ export default class GitList extends View {
         this.loads.revive(cx, r.before);
         cx.notify();
       }
+      this.reviewTick(cx);
       // Marks another copy of the list wrote (viewed.js, shared.js).
       if (this.syncMarks()) {
         this.relens();
@@ -155,7 +181,9 @@ export default class GitList extends View {
       this.notice(cx);
       cx.notify();
     });
-    this.refresh(cx);
+    if (given?.review && !checking() && this.startReview(given, cx)) {
+      // the first status waits for the review's base (startReview)
+    } else this.refresh(cx);
     // Polls, while it's on screen: a remote repo every 4 s while the person
     // works in gitview (the list or the tab's diff pane has the keys), else
     // every 10 s; a local one is the folder watch's, polled only after 30 s
@@ -293,6 +321,11 @@ export default class GitList extends View {
     if (!tab || !a || a.seq <= (this.seen.asks[tab] ?? 0)) return;
     this.seen.asks[tab] = a.seq;
     const v = a.view;
+    // The pane's S and X in a review.
+    if (a.op === "review-submit" || a.op === "review-dismiss") {
+      if (this.reviewing()) (a.op === "review-submit" ? this.reviewSubmit(cx) : this.reviewDismiss(cx));
+      return answer(tab, a.seq);
+    }
     const list = this.list();
     if ((a.op === "next" || a.op === "prev") && list && v) {
       const row = list.stepFile(v, a.op === "next" ? 1 : -1);
@@ -608,8 +641,14 @@ export default class GitList extends View {
       }
       else this.watcher.root = null; // a local repo's watch ends
       this.followSelection();
+      // A review of the last commit: its files, not the working tree's.
+      if (this.reviewCommit && this.mode === "files") {
+        const commit = this.reviewCommit;
+        this.reviewCommit = null;
+        this.openReviewCommit(commit, cx);
+      }
       // cmd-g's tab: its pane came with it, so its first file shows at once.
-      if (this.place.showsFirstFile && this.mode === "files" && !liveView(viewIn(this.tab()))) {
+      else if (this.place.showsFirstFile && this.mode === "files" && !liveView(viewIn(this.tab()))) {
         const first = this.work.shownFile();
         if (first) this.select(first, cx, { open: false, browse: false });
       }
@@ -702,7 +741,7 @@ export default class GitList extends View {
     let dropped = false;
     for (let attempt = 0; attempt < 3; attempt++) {
       const top = (sameRepo ? old?.where.root : null) ?? this.roots.get(folder) ?? null;
-      const pick = basePick(ctx.on, top);
+      const pick = this.pickNow(ctx.on, top);
       if (!pick) {
         // The engine's base: a poll hands back the one it found.
         const last = poll && sameRepo && !dropped ? old?.where.base : null;
@@ -714,9 +753,11 @@ export default class GitList extends View {
         if (!top && basePick(ctx.on, status.root)) continue;
         return status;
       }
-      const r = await this.resolvePick(ctx.on, top, pick);
+      const r = await this.resolvePick(ctx.on, top ?? ctx.cwd, pick);
       if (!r.ok) {
-        setBasePick(ctx.on, top, null);
+        // The review's own base is dropped, never the person's pick.
+        if (pick === this.reviewBase) this.reviewBase = null;
+        else setBasePick(ctx.on, top, null);
         this.resolved = null;
         dropped = true;
         this.flash.set(`${pick.label}: ${r.why}; back to the default base`);
@@ -1101,13 +1142,19 @@ export default class GitList extends View {
   // The base picked for this repo: {ref, label}, or null (the engine's own).
   pick() {
     const w = this.work?.where;
-    return w ? basePick(w.on, w.root) : null;
+    return w ? this.pickNow(w.on, w.root) : null;
+  }
+
+  // The base asked for: a review's own (its target), else the person's pick
+  // for the repo.
+  pickNow(on, root) {
+    return this.reviewBase ?? basePick(on, root);
   }
 
   // `status`'s base arguments for the picked base (resolved against HEAD
   // now), or none: the history's "since the base" uses it.
   async pickedArgs(where) {
-    const pick = basePick(where.on, where.root);
+    const pick = this.pickNow(where.on, where.root);
     const r = pick ? await this.resolvePick(where.on, where.root, pick) : null;
     return r?.ok ? baseArgs(pick.label, r) : [];
   }
@@ -1194,6 +1241,7 @@ export default class GitList extends View {
     cx.notify();
     if (!where) return;
     const pick = pickOf(option);
+    this.reviewBase = null; // the person's pick comes before the review's
     if (!pick) {
       setBasePick(where.on, where.root, null);
       this.resolved = null;
@@ -1318,16 +1366,216 @@ export default class GitList extends View {
   }
 
   notes() {
+    if (this.reviewing()) return noteViews(reviewIn(this.tab())?.comments);
     const key = this.notesKey();
     return key ? notesOf(key) : [];
   }
 
+  // The notes view's items (notesview.js): a review's come in groups.
+  noteItems() {
+    return noteItems(this.notes(), this.reviewing());
+  }
+
+  // A note deleted from the notes view.
+  dropNote(note) {
+    if (this.reviewing()) removeComment(this.tab(), note.id);
+    else removePlainNote(this.notesKey(), note);
+  }
+
   send(cx) {
+    if (this.reviewing()) return this.flash.set("in a review the notes go with Submit (S), not to an agent");
     const key = this.notesKey();
     const space = this.ctx?.space;
     this.loads.run(cx, "send", async () => {
       if (!(await sendNotes(key, space))) this.flash.set("no notes yet: select lines in the diff (v or drag), then a");
     });
+  }
+
+  // ---- a review (this fork) ---------------------------------------------------
+  //
+  // A tab that `local-review` opened (props {review: {id, returnTab, mode,
+  // target, head}}, from the gitview-review launcher): the list compares what
+  // the item compared (reviewmode.js viewPlan), keeps the lease, and saves the
+  // comments. The notes of the pane and of the notes view are the review's
+  // comments (reviewstore.js); Submit and Dismiss go through `local-review`.
+  // A lease held elsewhere, a closed item, a missing command: the tab is plain
+  // gitview and the review bar says why in one line.
+
+  // The tab's notes are a review's comments.
+  reviewing() {
+    return reviewOn(this.tab());
+  }
+
+  // Sets up the review. Returns whether the first status waits (the base of
+  // the Committed view is resolved first), else the caller refreshes now.
+  startReview(given, cx) {
+    const r = given.review;
+    const plan = readPlan({ cwd: given.cwd, mode: r?.mode, target: r?.target, head: r?.head });
+    const tab = given.tab;
+    if (typeof r?.id !== "string" || !REVIEW_ID.test(r.id) || !plan || !tab) return false;
+    this.reviewPlan = viewPlan(plan);
+    this.viewId = this.reviewPlan.view;
+    this.chosen = true;
+    this.folds[this.viewId] = new Set(this.reviewPlan.fold);
+    this.reviewCommit = this.reviewPlan.commit;
+    // A record from before (the app restarted) keeps its comments, saved or not.
+    const had = reviewIn(tab);
+    if (had?.id === r.id) patchReview(tab, { phase: "loading", message: "" });
+    else setReview(tab, newReview({ id: r.id, returnTab: typeof r.returnTab === "string" ? r.returnTab : null, plan }));
+    const client = createReviewClient({ exec, write: (path, text) => writeTextFile(path, text, null), home: home() });
+    this.review = new ReviewSession({ client, tab, id: r.id });
+    cx.timer.every(LEASE_MS, (cx) => { this.review?.tick().then(() => cx.notify()); });
+    cx.spawn(async (cx) => { await this.review.start(); cx.notify(); });
+    if (!this.reviewPlan.base) return false;
+    // The Committed view against the review's target: the ref git names (the
+    // local branch, else the remote one) becomes the review's own base, which
+    // the person's pick for the repo never sees.
+    this.loads.run(cx, "review-base", async (cx) => {
+      const { target } = this.reviewPlan.base;
+      for (const ref of baseRefs(target)) {
+        const out = await exec("git", ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { cwd: plan.cwd, timeout: 15000 });
+        if (out.code === 0) {
+          this.reviewBase = { ref, label: target };
+          break;
+        }
+      }
+      if (!this.reviewBase) this.flash.set(`${target} is not a branch here: the default base shows`);
+      this.refresh(cx);
+    });
+    return true;
+  }
+
+  // The reviewed commit's files (Last commit): the item's commit, else HEAD.
+  openReviewCommit(commit, cx) {
+    this.loads.run(cx, "review-commit", async (cx) => {
+      const root = this.work?.where.root;
+      if (!root) return;
+      const r = await gv(["log", "--repo", root, "--root", "--limit", "1", ...(commit.sha ? ["--rev", commit.sha] : [])]);
+      const c = r.commits?.[0];
+      if (!c) return this.flash.set("the reviewed commit is not in this repo");
+      openCommit(this, c, cx, "files");
+    });
+  }
+
+  // Every 300 ms: what the pane or the notes view changed is saved at once.
+  reviewTick(cx) {
+    const rec = this.review ? reviewIn(this.tab()) : null;
+    if (!rec || rec.phase !== "ready" || rec.rev === rec.savedRev) return;
+    cx.spawn(async (cx) => { await this.review.save(); cx.notify(); });
+  }
+
+  // The bar's note count: the notes view.
+  openReviewNotes(cx) {
+    this.setMode("notes", cx);
+  }
+
+  // The bar, and under it the Submit form.
+  reviewBars(t) {
+    const rec = reviewIn(this.tab());
+    if (!rec) return [];
+    return [reviewBar(t, this, rec), ...(this.reviewForm && this.reviewing() ? [reviewForm(t, this, this.reviewForm, this.summaryInput, Boolean(this.summaryTyping))] : [])];
+  }
+
+  // `S`: the form opens (Approve or Request changes, a summary, Send).
+  reviewSubmit(cx) {
+    const rec = reviewIn(this.tab());
+    if (!rec || !this.reviewing()) return this.flash.set(rec?.message || "there is no review in this tab");
+    if (rec.phase !== "ready") return this.flash.set("the review is still loading");
+    if (!this.reviewForm) {
+      this.reviewForm = { verdict: rec.comments.length ? "changes" : "approve", sending: false };
+      this.summaryInput.set_value("");
+    }
+    this.focusHere(cx); // the pane's S comes here too: the form's keys are the list's
+    cx.notify();
+  }
+
+  pickVerdict(verdict) {
+    if (this.reviewForm) this.reviewForm.verdict = verdict;
+  }
+
+  closeReviewForm(cx) {
+    this.reviewForm = null;
+    this.summaryInput.set_value("");
+    this.summaryTyping = false;
+    this.focusHere(cx);
+    cx.notify();
+  }
+
+  // Send: the comments are saved first, then the verdict goes to
+  // `local-review`, which delivers it. Its one line shows; the tab closes.
+  reviewSend(cx) {
+    const form = this.reviewForm;
+    if (!form || form.sending || !this.review) return;
+    form.sending = true;
+    const summary = this.summaryInput.value();
+    this.loads.run(cx, "review-submit", async (cx) => {
+      const r = await this.review.submit(form.verdict, summary);
+      form.sending = false;
+      if (!r.ok) {
+        this.flash.set(r.error);
+        return;
+      }
+      notify({ title: form.verdict === "approve" ? "Review approved" : "Changes requested", body: r.message, level: "success" });
+      this.leaveReview(cx);
+    });
+  }
+
+  // `X`: asks first, then dismisses (nothing goes to the agent).
+  reviewDismiss(cx) {
+    const tab = this.tab();
+    const rec = reviewIn(tab);
+    if (!rec || !this.reviewing()) return this.flash.set(rec?.message || "there is no review in this tab");
+    confirmAsk("gitview", { title: "Dismiss this review?", detail: `${rec.title || "This review"}: it closes and nothing goes to the agent.`, verb: "dismiss" }, { tab, id: rec.id });
+  }
+
+  // The confirm dialog's reply, heard by any copy of the list: the review it
+  // names is dismissed through the client, and its tab closes.
+  dismissConfirmed(command, cx) {
+    const p = takeConfirmed("gitview", command);
+    if (!p?.tab || !REVIEW_ID.test(p.id ?? "")) return;
+    const session = this.review?.tab === p.tab ? this.review : null;
+    const client = session?.client ?? createReviewClient({ exec, write: (path, text) => writeTextFile(path, text, null), home: home() });
+    this.loads.run(cx, "review-dismiss", async (cx) => {
+      const r = await (session ? session.dismiss() : client.dismiss(p.id));
+      if (!r.ok) return this.flash.set(r.error);
+      notify({ title: "Review dismissed", body: r.message, level: "info" });
+      this.leaveReview(cx, p.tab);
+    });
+  }
+
+  // The review is done: the toast shows a moment, then the tab closes and the
+  // tab it came from is selected, when it is still there.
+  leaveReview(cx, tab = this.tab()) {
+    const back = reviewIn(tab)?.returnTab ?? null;
+    cx.spawn(async (cx) => {
+      await cx.sleep(900);
+      for (const [command, args] of closeSteps({ tab, back, spaces: spaces() })) run(command, args);
+    });
+  }
+
+  // A note of the notes view: its file in the list, its cursor on the note.
+  jumpToReviewNote(note, cx) {
+    if (note.kind === "general") return this.flash.set("a general comment is about the whole review");
+    const line = note.side === "old" ? null : note.end || note.start;
+    // The last commit's files first when that is what is reviewed.
+    const lists = [this.work, this.commitFiles].filter(Boolean);
+    if (this.reviewPlan?.commit) lists.reverse();
+    for (const list of lists) {
+      const row = list.findFile(note.file);
+      if (!row) continue;
+      if (list === this.work) return this.setMode("files", cx, { row, line });
+      list.select(row);
+      return this.setMode("commit", cx, { list });
+    }
+    this.flash.set(`${note.file} is not in this comparison`);
+  }
+
+  // The tab closes (the × or a submit): the lease goes back at once, not
+  // after 15 s. (The app calls this when the pane goes.)
+  async close() {
+    if (!this.review) return;
+    await this.review.flush(); // what is not saved yet
+    await this.review.release();
   }
 
   // ---- keys & mouse -----------------------------------------------------------
@@ -1448,6 +1696,7 @@ export default class GitList extends View {
         cx.notify();
       })
       .child(mode.header(this, t, notes))
+      .children(this.reviewBars(t))
       .children([mode.bar?.(this, t)].filter(Boolean))
       .child(mode.body(this, t, focused, notes))
       .children([mode.under?.(this, t)].filter(Boolean))

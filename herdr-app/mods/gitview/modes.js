@@ -23,7 +23,7 @@ import { editorLabel } from "./nvim.js";
 // Enter's label: the editor it starts there (nvim, vim, open, …).
 // On the row handed to herdr-nvim it brings the diff back.
 const enterLabel = (v) => (v.handedOff(v.list()?.row()) ? "diff" : editorLabel(v.list()?.where.root, v.list()?.where.on));
-import { NOTE_ROW, deleteNote, jumpToNote, noteMove, noteRow } from "./notesview.js";
+import { deleteNote, itemSize, jumpToNote, noteMove, noteRow, reviewItem } from "./notesview.js";
 
 const down = (v, cx) => v.move(1, cx);
 const up = (v, cx) => v.move(-1, cx);
@@ -81,7 +81,8 @@ export const MODES = {
       status: v.work?.status,
       files: v.work?.files() ?? 0,
       ...v.work?.totals(),
-      notes: notes.length,
+      // In a review the bar above the files holds the count.
+      notes: v.reviewing() ? 0 : notes.length,
       loading: v.loads.shown(),
       wide: v.width >= 340,
       control: viewControls(v, t),
@@ -105,7 +106,7 @@ export const MODES = {
     },
     body: (v, t, focused) => filesBody(v, t, focused, v.work),
     under: (v, t) => (v.viewDef().actsOnWork && v.work
-      ? commitBox(t, v.commitInput, v.typing, v.work.status.sections.some((s) => s.id === "staged"), v.commitRunning(), (cx) => v.commit(cx), v.width < 320)
+      ? commitBox(t, v.commitInput, v.typing && !v.summaryTyping, v.work.status.sections.some((s) => s.id === "staged"), v.commitRunning(), (cx) => v.commit(cx), v.width < 320)
       : null),
     keys: [
       { caps: ["j", "k"], label: "move", on: { j: down, down, k: up, up } },
@@ -259,19 +260,22 @@ export const MODES = {
       detail: v.work?.where.root?.split("/").pop(),
       pill: String(notes.length),
       onBack: (cx) => { v.setMode("files", cx); cx.notify(); },
-      onSend: notes.length ? (cx) => { v.send(cx); cx.notify(); } : null,
+      onSend: notes.length && !v.reviewing() ? (cx) => { v.send(cx); cx.notify(); } : null,
     }),
     body: (v, t, focused, notes) => {
       if (!notes.length) return empty(t, "No notes. In the diff: select lines (v or drag), then a.");
       v.noteSel = Math.min(v.noteSel, notes.length - 1);
-      v.scroll.measure(padded(notes.map(() => NOTE_ROW)));
+      // A review's notes come in groups (General, Notes, Outdated: notesview.js).
+      const items = v.noteItems();
+      v.scroll.measure(padded(items.map(itemSize)));
       const ctx = {
         t, selected: v.noteSel, hover: v.hover, focused,
         onClick: (i, e, cx) => { v.focusHere(cx); v.noteSel = i; if (e.click_count >= 2) jumpToNote(v, notes[i], cx); cx.notify(); },
         onHover: (n, h, cx) => v.hoverRow(n.id, h, cx),
         onDelete: (n, cx) => { deleteNote(v, n); cx.notify(); },
       };
-      return v.scroll.view(t, (i) => (i === 0 || i > notes.length ? div().h(6) : noteRow(notes[i - 1], i - 1, ctx)));
+      const review = v.reviewing();
+      return v.scroll.view(t, (i) => (i === 0 || i > items.length ? div().h(6) : review ? reviewItem(items[i - 1], ctx) : noteRow(items[i - 1].note, items[i - 1].i, ctx)));
     },
     keys: [
       { caps: ["j", "k"], label: "move", on: { j: (v) => noteMove(v, 1), down: (v) => noteMove(v, 1), k: (v) => noteMove(v, -1), up: (v) => noteMove(v, -1) } },

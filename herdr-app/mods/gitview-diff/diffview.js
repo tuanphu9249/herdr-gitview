@@ -21,13 +21,18 @@ export const COMPOSER = 104;
 // the composer the one the selection ends on.
 export function displayRows(diff, notes, composerAfter, pairs = null) {
   const out = [];
-  const pending = notes.filter((n) => n.end > 0);
+  // A review's note (this fork) names the engine row it follows (`at`: the
+  // rows its code was found in); the others go by new-side line numbers.
+  const pending = notes.filter((n) => n.end > 0 && n.at === undefined);
+  const placed = notes.filter((n) => n.at !== undefined);
   for (const n of notes.filter((n) => n.end === 0)) out.push({ note: n });
   const items = pairs ?? diff.rows.map((row, index) => ({ row, index }));
   for (const item of items) {
     out.push(item);
     const here = (item.pair ? item.pair.right : item.row)?.n ?? null;
     if (here !== null) for (const n of pending.filter((n) => n.end === here)) out.push({ note: n });
+    const rows = item.pair ? [item.li, item.ri] : [item.index];
+    for (const n of placed.filter((n) => rows.includes(n.at))) out.push({ note: n });
     if (item.index === composerAfter) out.push({ composer: true });
   }
   // The engine sends 5 000 rows at most: say where it stopped.
@@ -221,7 +226,7 @@ function noteCard(note, ctx) {
           h_flex()
             .h(20)
             .items_center()
-            .child(div().flex_1().text_size(11).text_color(t.accent).child(`note · ${noteLines(note, true)}`))
+            .child(div().flex_1().text_size(11).text_color(t.accent).child(`note · ${noteLines(note, true)}${note.side === "old" ? " (removed)" : ""}`))
             .child(iconButton(t, `note-x-${note.id}`, "x", "Delete note", (cx) => ctx.onDeleteNote(note, cx), { size: 18 })),
         )
         .children(note.text.split("\n").map((l) => div().h(NOTE_LINE).text_size(12).text_color(t.foreground).truncate().child(l || " "))),

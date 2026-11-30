@@ -91,6 +91,16 @@ of it out and brings back the stock Changes panel.
   nobody committed. Under the lines, the cursor line's commit in full. Side by
   side, whitespace and notes are of the diff and don't show.
 - **cmd-g's tab** "gitview": the diff on the left, the list on the right.
+- **A review's tab** (this fork), "Review", opened by `local-review`: the same
+  layout. Above the list's files the review bar (36 px high): "Review for `<session>` · `<title>`" (`foreground`), a `N notes`
+  accent pill, a filled **Submit** and an outlined **Dismiss**. A line under it
+  in `ansi1` when a save failed. Submit opens a form under the bar: two
+  verdicts as a segmented switch (Approve, Request changes), a summary box of 3
+  to 8 lines, **Send** and **Cancel**. When the review is not on (held in
+  another tab, closed, no command) the bar is one line in `blocked`. In the notes
+  view the notes come in groups under 26 px headers (General, Notes,
+  Outdated); an outdated note shows up to 4 lines of its code in the mono font
+  under its row. A note card of a removed-side note says "(removed)".
 - **Dialogs**: "Discard changes?" (the app's confirm), "Send N notes to…"
   (the agents, this space's first), the keys card (`?`), and "Save them?"
   when an editor gitview started has unsaved changes.
@@ -147,6 +157,51 @@ of it out and brings back the stock Changes panel.
     unsaved changes — stays open" when not; an editor gitview can't ask
     (vim) stays, and its diff comes when it quits;
   - in cmd-g's tab the diff stays, and the editor opens beside it.
+- **Review mode** (this fork; `reviewmode.js`, `reviewstore.js`,
+  `reviewclient.js`, `reviewsession.js`, `reviewbar.js`, the launcher mod
+  `gitview-review`). `local-review open` runs `tab.new {name: "Review", mod:
+  "gitview-review", props: {id, returnTab}}`. The launcher, the tab's only
+  pane, reads the item through `local-review json get <id>` (the client in
+  `reviewclient.js`, with an `exec` that tests replace), makes the tab's
+  layout (`pane.split` the diff pane off itself, `json sidebar` the list at the
+  right edge, then `pane.close` itself) and gives both panes `review` in their
+  props. The tab gets a record in shared `gitview.reviews[<tab>]` (what the
+  mods read; `isOwnTab` is true for it, so the Changes panel stays out):
+  - **The list owns the review.** It takes the lease (`json lease`, every 5 s),
+    reads the item (`json get`, with the hash), and saves: the pane and the
+    notes view change the comments in the record (`rev` moves), the list's 300 ms
+    timer sees `rev` ahead of `savedRev` and sends the whole list through `json
+    comments --in <file>` (the file in the folder `json tmpdir` names). The
+    reply, the list as stored, replaces the comments when nothing changed
+    meanwhile. A failed save says so in the bar and runs again after 3 s; a list
+    `local-review` refuses (`invalid`) is not sent again until it changes.
+    Submit saves what is unsaved first, then `json submit`.
+  - **The comparison** comes from the item's `review` object, matched to
+    `lib/git.mjs buildDiff` of `local-review` (`viewPlan`): *staged* (HEAD vs
+    index) is the Uncommitted view with the sections but Staged folded;
+    *uncommitted* (HEAD vs working tree and untracked files) is the Uncommitted
+    view; *last-commit* (HEAD~1 vs HEAD) is the files of the commit the item
+    names (`head`); *branch* (merge-base of target and HEAD vs HEAD, the working
+    tree left out) is the Committed view against `target`, as the review's own
+    base (`reviewBase`; the person's base pick for the repo is not changed).
+  - **Notes are comments.** `{id: c_<8 hex>, type: "comment", body, anchor: {file,
+    side, line, endLine?, code}, outdated?, createdAt}`. `anchorOf` makes the
+    anchor from the rows selected: removed rows only → side `old`, old line
+    numbers; else side `new`, new numbers; `code` holds the rows with their
+    signs (20 rows and 2,000 characters at most). `general` comments are kept
+    and listed, not written by gitview. The pane draws a note where its code is
+    found in the diff shown (`placeNotes`), so a note shows in any diff that
+    holds its rows.
+  - **Outdated.** A note remembers where it was written (`scopes`: the section,
+    or `commit:<sha>`). When the diff of that scope is loaded for its file
+    (`evaluate`), its code is searched for in order, signs left out, the
+    nearest to its own line first: found elsewhere → it moves; not found →
+    `outdated: true`; found again → not outdated. A note of unknown scope takes
+    the scope of the first diff that holds it. Lines inside a fold and diffs
+    with whitespace hidden or cut at 5,000 rows are not judged.
+  - **Keys:** `S` and `X` in the list and the diff pane, only in a review (the
+    pane asks the list: `gitview.ask` ops `review-submit`, `review-dismiss`).
+    They were free in both key tables. `p` is off.
 - **Views** (`views.js`): Since `<base>` (the default when the branch has a
   base other than itself; else Uncommitted), Uncommitted, Branch, Committed.
   Since is three calls composed in JS (`since.js`): the branch status (the
@@ -196,6 +251,8 @@ of it out and brings back the stock Changes panel.
     cache in `mods/gitview-diff/.cache` (hidden, the newest 50 files);
   - `gitview-sidebar` (cmd-shift-g) and `gitview-tab` (cmd-g): one-shot
     launchers;
+  - `gitview-review` (this fork): the launcher `local-review` opens a diff review
+    in (a tab mod; it makes the tab's layout and closes itself);
   - `gitview-agents` (the send dialog), `gitview-ask` (Save them?),
     `gitview-keys` (the keys card), `gitview-mark` and `gitview-tracing`
     (the palette commands).
@@ -212,7 +269,9 @@ of it out and brings back the stock Changes panel.
   Settings kept for the next copy: `gitview.viewed` (the marks, with
   `gitview.viewedSeq`: a copy reads the list when it moved), `gitview.hideViewed`,
   `gitview.diffSide` (side by side), `gitview.diffWs` (whitespace hidden) and
-  `gitview.blame` (the pane shows Blame).
+  `gitview.blame` (the pane shows Blame). `gitview.reviews` (this fork): a
+  review tab's record (`reviewstore.js`: the item, its phase, the comments, where
+  each was written, `rev` and `savedRev`).
 - **The binary** `mods/gitview/bin/herdr-gitview`, paths in
   `mods/gitview/config.json`:
   `json status|diff|file|stage|unstage|discard|commit|log|blame|commit-files|notes|nvim|editor|send|sidebar`
@@ -271,6 +330,12 @@ of it out and brings back the stock Changes panel.
 - macOS is tested end to end; the app version is untested on Linux (the
   release ships a Linux bundle, and CI tests the engine there); Windows
   isn't supported.
+- A review's two panes read `review` in their props (`placement.js`): the
+  diff pane's tab then comes from its props, not from cmd-g's `own` tab.
+- A tab mod gets its props from `props()` (in `init`), not from `init`'s
+  argument (live, 2026-12-01).
+- The launcher closes its own pane last: the diff pane and the list are split
+  first (split the new one off the old one, then close the old).
 
 ## Done when
 
@@ -296,6 +361,10 @@ of it out and brings back the stock Changes panel.
 - cmd-shift-g hides the panel with its unit and shows it with the selected
   file; cmd-g opens, jumps to and closes the gitview tab.
 - A markdown file opens in Preview; a changed image shows before and after.
+- A diff review of `local-review` opens in a "Review" tab of gitview (this
+  fork): the comparison of the item, the bar with Submit and Dismiss, notes
+  on any diff saved as comments, outdated ones listed apart; a held, closed or
+  missing review is one line and plain gitview.
 - A space on another machine lists, diffs, stages and edits there.
 - An agent's write shows in the list within 2s.
 - Uninstall brings back the stock Changes panel and leaves keys.json as it

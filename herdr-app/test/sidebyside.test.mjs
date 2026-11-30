@@ -186,7 +186,7 @@ async function pane(rows, { width = 1000, side = true } = {}) {
   const p = Object.assign(Object.create(Pane.prototype), {
     diff: { rows }, cursor: 0, anchor: null, width, side, scroll: { height: 360, offsets: [0], top: 0 }, display: [],
     flash: { set: (m) => flashed.push(m) }, composer: { set_value() {}, focus() {} }, pendingNote: null,
-    view: { path: "a.rs", section: "changes", cached: false }, cursorKick: () => {}, focusHere() {}, inPreview: () => false,
+    place: { tab: () => null }, view: { path: "a.rs", section: "changes", cached: false }, cursorKick: () => {}, focusHere() {}, inPreview: () => false,
   });
   p.flashed = flashed;
   return p;

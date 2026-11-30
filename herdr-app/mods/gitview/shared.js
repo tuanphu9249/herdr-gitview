@@ -58,6 +58,9 @@
 // - "gitview.diffSide": the diff pane shows side by side; "gitview.diffWs": it
 //   hides whitespace changes (the engine's `--ignore-all-space`);
 //   "gitview.blame": it shows Blame, not Diff or Preview, for the files it can.
+// - "gitview.reviews": {<tab>: record}: a review's state in a tab that
+//   `local-review` opened (this fork; reviewstore.js has the record). Such a
+//   tab has a list and a diff pane of its own, like cmd-g's.
 // - "gitview.own": {<space>: <tab>}: the space's gitview tab (cmd-g).
 // - "gitview.origins": {<space>: <tab>}: where cmd-g was pressed (it goes
 //   back there).
@@ -287,9 +290,13 @@ export function removeNotes(key, ids) {
 
 // ---- cmd-g's tabs -----------------------------------------------------------
 
-// One of cmd-g's gitview tabs.
+// A tab of a review (reviewstore.js): it has a list and a diff pane of its own.
+export const isReviewTab = (tab) => Boolean(tab && (shared("gitview.reviews") ?? {})[tab]);
+
+// One of cmd-g's gitview tabs, or a review's: the Changes panel and its
+// diff panes stay out of them.
 export function isOwnTab(tab) {
-  return Object.values(shared("gitview.own") ?? {}).includes(tab);
+  return Object.values(shared("gitview.own") ?? {}).includes(tab) || isReviewTab(tab);
 }
 
 // The space's gitview tab (cmd-g), while it's there.

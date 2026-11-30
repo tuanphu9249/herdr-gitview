@@ -113,6 +113,34 @@ line you're on. You never leave Herdr.
   the clipboard; you decide when to press enter.
 - **A tab of its own** - `cmd-g` opens gitview in a tab for the repo you're
   in: the diff on the left, the list on the right.
+- **Code review for an agent** (this fork) - when `local-review` opens a diff
+  review (`/review` in Claude Code or Pi), it opens in gitview: a tab named
+  "Review" with the diff on the left and the list on the right, comparing what
+  the review item compared. Above the files a bar says "Review for `<session>` ·
+  `<title>`", counts the notes, and has **Submit** and **Dismiss**.
+  - **Notes are the review's comments.** `a` in the diff writes one on any
+    diff the pane shows (also a commit's, and the Committed view), on added,
+    context and removed lines. A selection of removed lines only is a note on
+    the old side, with the old line numbers; any other selection is a note on
+    the new side. Every change is saved at once through `local-review`; the
+    notes are not kept in gitview's own notes, and `p` (send to an agent) is
+    off, with a line that says why.
+  - **Outdated notes.** When a note's lines no longer hold the code it was
+    written on, gitview looks for the same lines elsewhere in that file's
+    diff and moves the note. When they are not there the note is listed under
+    "Outdated" in the notes view, with its code, and saved as outdated.
+  - **Submit** (`S`) opens a small form: Approve or Request changes, an
+    optional summary, Send. The reply of `local-review` shows, then the tab
+    closes and the tab you came from is selected. **Dismiss** (`X`) asks first.
+  - The comparison follows the review's mode: *uncommitted* and *staged* open
+    the Uncommitted view (staged: only the Staged section unfolded); *last
+    commit* opens the files of that commit; *branch* opens the Committed view
+    against the review's target (the merge-base with HEAD to HEAD, as
+    `local-review` reviews it). You can still switch views; the notes stay.
+  - A review that another tab holds, one that is closed, or a missing
+    `local-review` command: the bar says so in one line and the tab works as
+    plain gitview. The terminal screen of `local-review` is still there when
+    Herdr is not.
 - **Remote spaces** - in a space on another machine, git runs there.
 - **Mouse support** - click, double-click to open, drag-select diff lines,
   hover buttons.
@@ -188,7 +216,10 @@ The footer shows the keys that work right now; `?` lists them all.
 | `esc` / `q` | file history | Back to the list |
 | `J` / `K` | diff | Next / previous file |
 | `v`, `a` | diff | Select lines, write a note |
-| `p` | list, diff | Send the notes to an agent |
+| `p` | list, diff | Send the notes to an agent (off in a review) |
+| `S` | list, diff, in a review | Submit the review: Approve or Request changes (this fork) |
+| `X` | list, diff, in a review | Dismiss the review, after a confirm (this fork) |
+| `1` / `2` / `tab` / `enter` / `esc` | Submit form | Approve / Request changes / write the summary / send / cancel (this fork) |
 | `m` | diff | Diff, Preview or Blame (this fork) |
 | `b` | blame | Blame before the line's commit; `esc` goes back (this fork) |
 | `enter` | blame | Open the line's commit in the list (this fork) |
@@ -210,7 +241,15 @@ these apply: `editor`, `base`, `context_lines`, `show_untracked` and
   nvim, gitview checks for unsaved changes and closes it for you. Other
   editors open the file too; you close them yourself.
 - **Notes attach to working-tree changes** - you can't annotate historical
-  commits, and Blame has no notes.
+  commits, and Blame has no notes. In a review (this fork) a note can be
+  written on any diff the pane shows.
+- **A review's notes are judged against one diff** (this fork) - a note
+  remembers the section or commit it was written in. It moves or turns
+  outdated when the diff of that section is loaded for its file, not when
+  another diff of the file is. A file that is partly staged has two diffs;
+  the review's text of `local-review` has one (HEAD to the working tree), so a
+  note's line numbers are those of the diff it was written on, and its code
+  is what an agent can search for.
 - **Blame follows renames of the file, not moved lines** - it is
   `git blame` without `-M` and `-C`. A file renamed in the index but not
   committed yet shows all its lines as "not committed".
