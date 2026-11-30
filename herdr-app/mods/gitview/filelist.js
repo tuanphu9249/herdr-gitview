@@ -4,6 +4,13 @@
 // status, so an op always goes to the repo the rows came from.
 
 import { entryOf, fileOrder, lineTotals, listRows, parentDirs, viewOf } from "./model.js";
+import { narrow, narrowFiles } from "./filter.js";
+import { isMarked, markKey, progress, stampOf } from "./viewed.js";
+
+// What narrows the list: the typed filter (`query`), and whether the viewed
+// files are hidden (`hide`; `marks`: viewed.js marksMap). The list keeps one
+// object, so a change is seen by every list built from it.
+export const NO_LENS = Object.freeze({ query: "", hide: false, marks: new Map() });
 
 // Where a row is, as the selection keeps it: {section, path} (a folder's
 // path ends in "/"). Section headers aren't selectable.
@@ -15,10 +22,12 @@ export class FileList {
   // status: the engine's `status` (or `{sections}` for a commit);
   // where: {root, on, base, commit?, short?, subject?};
   // folded: the ids of the sections whose rows are hidden (the caller keeps
-  // the set, so a rebuilt list folds as the one before did).
-  constructor(status, where, folded = new Set()) {
+  // the set, so a rebuilt list folds as the one before did);
+  // lens: what narrows it (NO_LENS).
+  constructor(status, where, folded = new Set(), lens = NO_LENS) {
     this.status = status;
     this.where = where;
+    this.lens = lens;
     this.selected = null; // {section, path}
     this.collapsed = new Set();
     this.folded = folded;
@@ -28,10 +37,45 @@ export class FileList {
 
   rebuild(tree) {
     this.tree = tree;
-    this.rows = listRows(this.status, { tree, collapsed: this.collapsed, folded: this.folded });
+    // What the filter lets through (the counts and the progress are of
+    // these), then without the viewed files when they're hidden (the rows).
+    this.scoped = narrow(this.status, { query: this.lens.query });
+    this.shown = this.lens.hide ? narrow(this.scoped, { skip: (s, f) => this.isViewed(s, f) }) : this.scoped;
+    this.stats = progress(this.scoped.sections, (s, f) => this.isViewed(s, f));
+    this.rows = listRows(this.shown, { tree, collapsed: this.collapsed, folded: this.folded });
     // Every row as it would show with no section folded: j/k from a row a
     // fold hid still know where it was.
-    this.order = this.folded.size ? listRows(this.status, { tree, collapsed: this.collapsed }) : this.rows;
+    this.order = this.folded.size ? listRows(this.shown, { tree, collapsed: this.collapsed }) : this.rows;
+  }
+
+  // The filter, the marks or the hidden viewed files changed (the lens): the
+  // rows again, the selection on the file now nearest to where it was.
+  relens() {
+    const was = this.selected;
+    const index = this.selectedIndex();
+    this.rebuild(this.tree);
+    this.settle(was, index);
+  }
+
+  // ---- viewed marks (viewed.js) ---------------------------------------------
+
+  markKeyOf(section, file) {
+    return markKey(this.where, this.status.branch, section.id, file.path);
+  }
+
+  isViewed(section, file) {
+    return isMarked(this.lens.marks, this.markKeyOf(section, file), stampOf(file));
+  }
+
+  // The marks changes that make `row`'s file viewed (or not).
+  markFor(row, on) {
+    return { key: this.markKeyOf(row.section, row.file), stamp: stampOf(row.file), on };
+  }
+
+  // "N of M viewed" over the files the filter lets through (as of the last
+  // rebuild: a change of the marks or the filter is a relens()).
+  progress() {
+    return this.stats;
   }
 
   // Fold or unfold a section (a click on its header). The selection stays
@@ -42,7 +86,8 @@ export class FileList {
     this.rebuild(this.tree);
   }
 
-  // Whether the spot is a file or folder of the status now.
+  // Whether the spot is a file or folder of the status now (the filter and
+  // the hidden viewed files don't count: the spot is still there).
   holds(spot) {
     const files = this.status?.sections.find((s) => s.id === spot.section)?.files ?? [];
     return spot.path.endsWith("/") ? files.some((f) => f.path.startsWith(spot.path)) : files.some((f) => f.path === spot.path);
@@ -57,6 +102,12 @@ export class FileList {
     this.status = status;
     this.where = where;
     this.rebuild(this.tree);
+    this.settle(was, index);
+  }
+
+  // The selection after the rows changed: where it was if it's there, else
+  // the same file in another section, else the one now where it was.
+  settle(was, index) {
     // (A row a fold hides is still the selection.)
     if (!was || this.row() || (this.folded.has(was.section) && this.holds(was))) return;
     const folder = was.path.endsWith("/");
@@ -74,13 +125,18 @@ export class FileList {
     return isAt(row, this.selected);
   }
 
+  // The header's "N files": the files the filter lets through. A list with a
+  // `whole` (the Since view: the base's merge-base → the working tree) counts
+  // those, so a file in two sections is one.
   files() {
-    return this.status?.sections.reduce((n, s) => n + s.files.length, 0) ?? 0;
+    if (this.status?.whole) return narrowFiles(this.status.whole, this.lens.query).length;
+    return this.scoped?.sections.reduce((n, s) => n + s.files.length, 0) ?? 0;
   }
 
-  // {add, del} over the files shown (lineTotals).
+  // {add, del} over the same files (lineTotals).
   totals() {
-    return lineTotals(this.status?.sections);
+    if (this.status?.whole) return lineTotals([{ files: narrowFiles(this.status.whole, this.lens.query) }]);
+    return lineTotals(this.scoped?.sections);
   }
 
   index(row) {
@@ -110,6 +166,17 @@ export class FileList {
     this.select(this.rows.find((r) => r.kind === "file" && r.section.id === s.section && r.file.path.startsWith(s.path)) ?? null);
   }
 
+  // The file (as `{file, section}`, what viewFor takes) a path is in a section
+  // of the status, shown or not: the filter and the hidden viewed files don't
+  // take it away.
+  entry(path, section) {
+    for (const s of this.status?.sections ?? []) {
+      const file = s.id === section ? s.files.find((f) => f.path === path) : null;
+      if (file) return { file, section: s };
+    }
+    return null;
+  }
+
   // The files a row stands for: a header's or a folder's, as listed.
   filesOf(row) {
     if (row.kind === "file") return [row.file.path];
@@ -136,7 +203,7 @@ export class FileList {
     const match = (r) => r.kind === "file" && r.file.path === path && (!section || r.section.id === section);
     let row = this.rows.find(match);
     if (!row) {
-      const hidden = listRows(this.status, { tree: this.tree }).find(match);
+      const hidden = listRows(this.shown, { tree: this.tree }).find(match);
       if (!hidden) return null;
       if (keepFolds && this.folded.has(hidden.section.id)) return hidden;
       if (this.tree) for (const d of parentDirs(hidden)) this.collapsed.delete(d);
@@ -189,7 +256,7 @@ export class FileList {
   // The file `delta` files on from the view's (J/K: the order the list
   // shows, folded folders too), or null past the ends.
   stepFile(view, delta) {
-    const order = fileOrder(this.status, this.tree);
+    const order = fileOrder(this.shown, this.tree);
     const at = order.findIndex((r) => r.file.path === view.path && r.section.id === view.section);
     const next = at >= 0 ? order[at + delta] : null;
     return next ? this.findFile(next.file.path, next.section.id) : null; // (a folded section opens)

@@ -6,7 +6,7 @@
 
 import { keyEvent, keyName } from "./modkit.js";
 import { MODES } from "./modes.js";
-import { actionFor, chipsOf, toggleKeys } from "./keymap.js";
+import { PASS, actionFor, chipsOf, toggleKeys } from "./keymap.js";
 import { takeKeyboard } from "./modkit.js";
 
 // The keys every view has.
@@ -23,8 +23,7 @@ export function handleKey(view, e, cx) {
   const k = keyName(e);
   const act = k && actionFor(tables(view), k);
   if (!act) return false;
-  act(view, cx);
-  return true;
+  return act(view, cx) !== PASS;
 }
 
 // The footer's keycaps for the shown view.
@@ -45,6 +44,9 @@ export function runCommand(view, command, cx) {
     if (view.afterFocus === "input") {
       view.afterFocus = null;
       view.commitInput.focus();
+    } else if (view.afterFocus === "filter") {
+      view.afterFocus = null;
+      view.filterInput.focus();
     } else takeKeyboard(view, cx);
   }
   // cmd-shift-g showed the panel: the keyboard and the app's focus (its

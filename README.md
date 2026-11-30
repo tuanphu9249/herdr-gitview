@@ -44,14 +44,40 @@ line you're on. You never leave Herdr.
   and diffs. `w` filters it to the commits your branch added.
 - **Knows what your branch was cut from** - branch scope diffs against the
   branch you actually branched off ([Branch scope](TUI.md#branch-scope)).
-- **Three views** (this fork) - the header's menu or `w` switches between
-  **Uncommitted** (HEAD to the working tree; the only view that stages,
-  discards and commits), **Branch** (everything the branch differs by,
-  committed or not) and **Committed** (the commits only, as a reviewer sees
-  them). Branch and Committed compare against a base you pick (`b`, or the
-  base label): the default branch, any branch, tag or recent commit, kept
-  per repo. The base is the default branch's merge-base unless you pick
-  another with `b`.
+- **Four views** (this fork) - the header's menu or `w` switches between
+  **Since `<base>`** (the default), **Uncommitted** (HEAD to the working
+  tree), **Branch** (everything the branch differs by, committed or not) and
+  **Committed** (the commits only, as a reviewer sees them). Since, Branch and
+  Committed compare against a base you pick (`b`, or the base label): the
+  default branch, any branch, tag or recent commit, kept per repo. The base
+  is the default branch's merge-base unless you pick another with `b`.
+- **Since `<base>`** (this fork) - one list with four sections: **Committed**
+  (the base's merge-base to HEAD), **Staged** (HEAD to the index),
+  **Changes** (the index to the working tree) and **Untracked**. A file can
+  be in more than one; each row opens the comparison of its own section. The
+  header shows the totals of the merge-base to the working tree. Stage,
+  unstage, discard and commit work as in Uncommitted; the Committed rows are
+  read only. A section with no file is not shown. It is the default when the
+  branch has a base other than itself; otherwise Uncommitted is.
+- **Viewed marks** (this fork) - `e`, or the check at the end of a file row,
+  marks the file viewed. Viewed rows are dimmed and the list says "3 of 12
+  viewed". `E` hides the viewed files. A mark belongs to the repo, branch,
+  base, section and path, and to the file's content: when the file changes,
+  the mark is gone. gitview keeps the 2,000 newest marks.
+- **File filter** (this fork) - `/` opens a one-line filter. The list
+  narrows as you type to the files whose path holds every word, in any order,
+  in any case. `enter` keeps the filter and gives the keys back to the list;
+  `esc` clears it. The header shows that a filter is on. It works in the
+  flat list, in the tree and in every view.
+- **Side by side** (this fork) - `|`, or the button in the diff header, shows
+  the old file on the left and the new one on the right: removed and added
+  lines side by side, row by row, with context on both sides. Notes, the
+  cursor, selecting, `enter` and `s`/`u`/`x` work as inline, on the new side.
+  A pane under 900 px stays inline and says so. gitview remembers the choice.
+- **Hide whitespace changes** (this fork) - `w` in the diff pane, or the
+  button in its header, leaves out the lines that differ only in whitespace
+  (as `git diff -w`). The header shows when it is on; gitview remembers the
+  choice.
 - **Opens no diff on its own** (this fork) - showing the panel or moving
   with `j`/`k` opens nothing. A click on a file or `space` opens the diff;
   an open diff pane follows the selection. A click on a section header
@@ -100,8 +126,10 @@ window to "add the mod at github.com/ChmaraX/herdr-gitview".
    you're back on the diff.
 4. **Stage & commit.** `s` to stage (the file moves up), `x` to discard (asks
    first), `c` to write the commit message, `enter` to commit.
-5. **See what your branch did.** `w` switches to the Branch and Committed
-   views; `l` opens the log filtered to your branch's commits.
+5. **See what your branch did.** The list opens in **Since `<base>`**:
+   what is committed, staged, changed and new. `e` marks a file viewed, `/`
+   filters the files, `w` switches to the other views; `l` opens the log
+   filtered to your branch's commits.
 6. **Review for your agent.** In the diff, drag over lines (or `v` +
    `j`/`k`), `a` to write a note, `enter` to save it. `p` → pick an agent →
    the notes land in its input.
@@ -119,14 +147,19 @@ The footer shows the keys that work right now; `?` lists them all.
 | `s` / `u` / `x` | list, diff | Stage, unstage, discard |
 | `c` | list | Write the commit message (`enter` commits, `shift+enter` new line) |
 | `t` | list | Flat or tree |
-| `w` | list | Next view: Uncommitted, Branch, Committed |
-| `b` | list | Pick the base (Branch and Committed) |
+| `w` | list | Next view: Since, Uncommitted, Branch, Committed |
+| `b` | list | Pick the base (Since, Branch and Committed) |
+| `e` | list | Mark the file viewed, or not |
+| `E` | list | Hide the viewed files, or show them |
+| `/` | list | Filter the files (`enter` keeps it, `esc` clears it) |
 | `space` | list | Open the selected file's diff |
 | `l` / `n` | list | History / notes |
 | `J` / `K` | diff | Next / previous file |
 | `v`, `a` | diff | Select lines, write a note |
 | `p` | list, diff | Send the notes to an agent |
 | `m` | diff | Diff or Preview |
+| `\|` | diff | Inline or side by side |
+| `w` | diff | Hide whitespace changes, or show them |
 | `?` | list, diff | All keys |
 
 ## Configuration

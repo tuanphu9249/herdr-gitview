@@ -12,8 +12,10 @@ import { commitBox, filesHeader, subHeader } from "./chrome.js";
 import { renderRow, rowSize } from "./listview.js";
 import { COMMIT_ROW, commitRow, loadLog, logMove, openCommit, openLog, toggleLogFilter } from "./history.js";
 import { treeMode } from "./shared.js";
+import { PASS } from "./keymap.js";
 import { emptyText, toggleLabel } from "./views.js";
 import { viewControls } from "./viewbar.js";
+import { listBar } from "./listbar.js";
 import { editorLabel } from "./nvim.js";
 
 // Enter's label: the editor it starts there (nvim, vim, open, …).
@@ -33,13 +35,25 @@ const padded = (sizes) => [6, ...sizes, 6];
 // stay at the bottom with no files, while loading or on an error.
 const empty = (t, text) => div().flex_1().min_h(0).px(16).py(12).text_color(t.dim).child(text);
 
+// What an empty list says: there are no changes, or the filter or the hidden
+// viewed files left none.
+function emptyWhy(v, list) {
+  if (list !== v.work) return "No changes";
+  if (list.files() === 0 && v.lens.query) return `No file matches “${v.lens.query}”`;
+  if (v.lens.hide && list.progress().total > 0) return "Every file is viewed. E shows them again.";
+  return emptyText(v.viewDef(), list.status.base?.label);
+}
+
 // A list of file rows (the changed files or a commit's).
 function filesBody(v, t, focused, list) {
   const rows = list?.rows ?? [];
-  if (!rows.length) return empty(t, v.error ?? (list ? (list === v.work ? emptyText(v.viewDef(), list.status.base?.label) : "No changes") : v.loads.busy() ? "Loading changes…" : "No folder"));
+  if (!rows.length) return empty(t, v.error ?? (list ? emptyWhy(v, list) : v.loads.busy() ? "Loading changes…" : "No folder"));
   v.scroll.measure(padded(rows.map(rowSize)));
   const ctx = {
     t, selected: list.row()?.key, hover: v.hover, focused, tree: list.tree, inNvim: (row) => v.handedOff(row),
+    // Viewed marks are the changed files' (not a commit's from the history).
+    viewed: list === v.work ? (row) => list.isViewed(row.section, row.file) : null,
+    onViewed: (row, cx) => { v.focusHere(cx); v.setMarks([list.markFor(row, !list.isViewed(row.section, row.file))], cx); },
     onClick: (row, e, cx) => v.clickRow(row, e, cx),
     onHover: (row, h, cx) => v.hoverRow(row.key, h, cx),
     onAction: (op, row, cx) => { v.focusHere(cx); v.rowAction(op, row, cx); cx.notify(); },
@@ -64,11 +78,24 @@ export const MODES = {
       loading: v.loads.shown(),
       wide: v.width >= 340,
       control: viewControls(v, t),
+      filter: v.lens.query,
+      onClearFilter: (cx) => { v.clearFilter(cx); cx.notify(); },
       tree: treeMode(),
       onNotes: (cx) => { v.setMode("notes", cx); cx.notify(); },
       onTree: (cx) => v.toggleTree(cx),
       onLog: (cx) => { openLog(v, cx); cx.notify(); },
     }),
+    // The viewed count, the filter and the switch that hides viewed files.
+    bar: (v, t) => {
+      const p = v.work?.progress() ?? { done: 0, total: 0 };
+      if (!v.work || (!p.total && !v.filterOpen && !v.lens.query && !v.lens.hide)) return null;
+      return listBar(t, {
+        ...p, hiding: v.lens.hide, query: v.lens.query, open: v.filterOpen || Boolean(v.lens.query), input: v.filterInput, narrow: v.width < 340,
+        onHide: (cx) => { v.focusHere(cx); v.toggleHide(cx); },
+        onOpen: (cx) => { v.openFilter(cx); },
+        onClear: (cx) => { v.clearFilter(cx); cx.notify(); },
+      });
+    },
     body: (v, t, focused) => filesBody(v, t, focused, v.work),
     under: (v, t) => (v.viewDef().actsOnWork && v.work
       ? commitBox(t, v.commitInput, v.typing, v.work.status.sections.some((s) => s.id === "staged"), v.commitRunning(), (cx) => v.commit(cx), v.width < 320)
@@ -77,13 +104,17 @@ export const MODES = {
       { caps: ["j", "k"], label: "move", on: { j: down, down, k: up, up } },
       { caps: ["s"], label: "stage", rank: 1, when: worktree, on: { s: (v, cx) => v.rowAction("stage", null, cx) } },
       { caps: ["u"], label: "unstage", rank: 2, when: worktree, on: { u: (v, cx) => v.rowAction("unstage", null, cx) } },
-      { caps: ["enter"], label: enterLabel, rank: 3, on: { enter: (v, cx) => v.enter(cx), e: (v, cx) => v.enter(cx) } },
+      { caps: ["enter"], label: enterLabel, rank: 3, on: { enter: (v, cx) => v.enter(cx) } },
+      { caps: ["e"], label: "viewed", rank: 3.5, on: { e: (v, cx) => v.toggleViewed(cx) } },
       { caps: ["space"], label: "diff", on: { space: (v, cx) => v.openDiff(cx) } },
       { caps: ["x"], label: "discard", rank: 4, when: worktree, on: { x: (v, cx) => v.rowAction("discard", null, cx) } },
       { caps: ["c"], label: "commit", rank: 5, when: worktree, on: { c: (v) => worktree(v) && v.commitInput.focus() } },
       { caps: ["l"], label: "history", rank: 6, on: { l: (v, cx) => openLog(v, cx) } },
       { caps: ["t"], label: "tree", rank: 7, on: { t: (v, cx) => v.toggleTree(cx) } },
       { caps: ["n"], label: "notes", rank: 8, on: { n: back("notes") } },
+      { caps: ["/"], label: "filter the files", rank: 6.5, on: { "/": (v, cx) => v.openFilter(cx) } },
+      { caps: ["E"], label: "hide / show viewed files", rank: 7.5, on: { E: (v, cx) => v.toggleHide(cx) } },
+      { caps: ["escape"], label: "clear the filter", when: (v) => Boolean(v.lens.query), on: { escape: (v, cx) => (v.lens.query || v.filterOpen ? v.clearFilter(cx) : PASS) } },
       { caps: ["w"], label: toggleLabel(), on: { w: (v, cx) => v.toggleView(cx) } },
       { caps: ["b"], label: "base", when: (v) => v.viewDef().usesBase, on: { b: (v, cx) => v.viewDef().usesBase && v.setMenu("base", cx) } },
       { caps: ["h", "right"], label: "fold / unfold a folder", on: { h: (v, cx) => v.fold(true, cx), left: (v, cx) => v.fold(true, cx), right: (v, cx) => v.fold(false, cx) } },

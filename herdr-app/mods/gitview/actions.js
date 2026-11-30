@@ -7,8 +7,13 @@ import { gv } from "./engine.js";
 import { tracer } from "./telemetry.js";
 import { notesOf } from "./shared.js";
 
-// Where stage, unstage and discard apply (the engine checks it too).
-const SECTIONS = { stage: ["changes", "conflicts"], unstage: ["staged"], discard: ["changes"] };
+// Where stage, unstage and discard apply (the engine checks it too). The
+// Since view's Untracked section is the engine's `changes` section of
+// untracked files (engineSection).
+const SECTIONS = { stage: ["changes", "conflicts", "untracked"], unstage: ["staged"], discard: ["changes", "untracked"] };
+
+// The engine's name for a list section: it has no `untracked` one.
+export const engineSection = (section) => (section === "untracked" ? "changes" : section);
 
 export function allowed(op, section) {
   return Boolean(SECTIONS[op]?.includes(section));

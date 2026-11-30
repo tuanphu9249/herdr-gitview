@@ -88,6 +88,7 @@ function scopeLabel(entry, where) {
   if (where.commit) return `commit ${where.short}`;
   if (entry.section === "committed") return `committed vs ${where.base?.label ?? "base"}`;
   if (entry.section === "branch") return `vs ${where.base?.label ?? "base"}`;
+  if (entry.section === "untracked") return "untracked";
   return entry.cached ? "staged" : "uncommitted";
 }
 
@@ -153,8 +154,8 @@ export const sameShown = (a, b) =>
 
 // `herdr-gitview json diff` arguments for a view.
 // `unless`: the hash of the rows shown now (the reply is {same} when they'd
-// be the same).
-export function diffArgs(view, { dark, unfold, unless = null }) {
+// be the same); `ignoreSpace`: whitespace changes left out (`git diff -w`).
+export function diffArgs(view, { dark, unfold, unless = null, ignoreSpace = false }) {
   // `--root`: view.root is a status's root (the engine skips looking it up).
   const args = ["diff", "--repo", view.root, "--root", "--path", view.path, "--kind", view.kind, "--theme", dark ? "dark" : "light"];
   if (view.orig) args.push("--orig", view.orig);
@@ -164,6 +165,7 @@ export function diffArgs(view, { dark, unfold, unless = null }) {
   if (view.to && view.head) args.push("--head", view.head);
   if (view.commit) args.push("--commit", view.commit);
   if (unfold) args.push("--unfold");
+  if (ignoreSpace) args.push("--ignore-all-space");
   if (unless) args.push("--unless", unless);
   if (view.on) args.push("--on", view.on);
   return args;

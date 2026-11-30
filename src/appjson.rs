@@ -81,9 +81,9 @@
 //!     that repo to skip it. Always `false` in branch scope.
 //! - `diff --repo DIR --path P --kind K [--orig P] [--cached]
 //!   [--merge-base SHA --base LABEL] [--commit SHA] [--theme dark|light]
-//!   [--unfold] [--unless HASH] [--on M]` → `{rows: [{k, o, n, m, bg, s}],
-//!   truncated, first_change, empty, binary, hash}`: rows as the TUI
-//!   renders them; the palette's tints come as roles (`@ins`, `@del`,
+//!   [--unfold] [--ignore-all-space] [--unless HASH] [--on M]` → `{rows:
+//!   [{k, o, n, m, bg, s}], truncated, first_change, empty, binary, hash}`:
+//!   rows as the TUI renders them; the palette's tints come as roles (`@ins`, `@del`,
 //!   `@ins_emph`, `@del_emph`, `@gutter`, `@fold`, `@fold_fg`) so the mod
 //!   paints them in the app's theme. `--cached`: HEAD vs index;
 //!   `--merge-base`: that commit vs the worktree; `--commit`: that commit's
@@ -92,7 +92,10 @@
 //!   theme, the context lines, the tab width, the engine's version), so the
 //!   same hash means the same reply. With `--unless` that hash: `{same:
 //!   true, hash}` and nothing else (the sides are read, nothing is
-//!   rendered).
+//!   rendered). `--ignore-all-space` (flag, as `git diff -w`): lines that
+//!   differ only in whitespace are unchanged lines, shown as the new side
+//!   has them; the reply then has `ignore_all_space: true` (an older binary
+//!   leaves it out and shows the whitespace changes).
 //! - `stage|unstage --repo DIR [--section changes|staged|conflicts] [--on M]
 //!   [--] PATH...` → `{ok, count}`: a folder covers what that section holds
 //!   under it (default: `changes` for stage, `staged` for unstage); a path
@@ -299,7 +302,14 @@ struct Args {
 
 impl Args {
     fn parse(args: &[String]) -> Args {
-        const FLAGS: [&str; 5] = ["cached", "ignore-submodules", "root", "submit", "unfold"];
+        const FLAGS: [&str; 6] = [
+            "cached",
+            "ignore-all-space",
+            "ignore-submodules",
+            "root",
+            "submit",
+            "unfold",
+        ];
         let mut pairs = Vec::new();
         let mut positional = Vec::new();
         let mut it = args.iter();
@@ -517,6 +527,10 @@ struct DiffOut {
     /// mod knows the rows are not what it asked for.
     #[serde(skip_serializing_if = "Option::is_none")]
     to: Option<&'static str>,
+    /// `true` when `--ignore-all-space` was applied; an older binary leaves
+    /// it out, which is how the mod knows the rows still show whitespace.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    ignore_all_space: bool,
 }
 
 // ---- status -------------------------------------------------------------------
@@ -646,6 +660,7 @@ fn diff(a: &Args) -> Result<Value> {
         }
         req.head_sha = Some(sha.to_ascii_lowercase());
     }
+    let ignore_space = a.flag("ignore-all-space");
     let (old, new) = crate::preview::worker::load_sides(&repo, &req).map_err(anyhow::Error::msg)?;
     // Everything the rows are made of; the same hash, the same rows.
     let hash = crate::appfile::digest(&[
@@ -658,13 +673,14 @@ fn diff(a: &Args) -> Result<Value> {
         },
         &cfg.context_lines.to_le_bytes(),
         &cfg.tab_width.to_le_bytes(),
+        if ignore_space { b"w" } else { b"" },
         old.as_bytes(),
         new.as_bytes(),
     ]);
     if a.value("unless") == Some(hash.as_str()) {
         return Ok(json!({ "same": true, "hash": hash }));
     }
-    let doc = crate::preview::worker::build_doc(&cfg, &req, &old, &new, MAX_ROWS);
+    let doc = crate::preview::worker::build_doc(&cfg, &req, &old, &new, MAX_ROWS, ignore_space);
     let text = doc.tagged_text();
     let rows = text
         .lines
@@ -702,6 +718,7 @@ fn diff(a: &Args) -> Result<Value> {
         binary: doc.binary,
         hash,
         to: req.to_head.then_some("head"),
+        ignore_all_space: ignore_space,
     })
 }
 

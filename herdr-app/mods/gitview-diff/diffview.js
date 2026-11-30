@@ -6,6 +6,7 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Textarea } from "gpui-base";
 import { iconButton, noteLines } from "./chrome.js";
+import { oldColumn } from "./sidebyside.js";
 
 export const ROW = 18;
 const NOTE_LINE = 16;
@@ -15,16 +16,20 @@ export const COMPOSER = 104;
 // the last row of its range (new-side numbers), a whole-file note goes
 // first; the composer follows the selection's last row; a cut diff ends
 // with {cut: rows}.
-export function displayRows(diff, notes, composerAfter) {
+// `pairs`: the side-by-side rows (sidebyside.js pairRows) instead of the
+// engine's: a card follows the display row whose new side has its line, and
+// the composer the one the selection ends on.
+export function displayRows(diff, notes, composerAfter, pairs = null) {
   const out = [];
   const pending = notes.filter((n) => n.end > 0);
   for (const n of notes.filter((n) => n.end === 0)) out.push({ note: n });
-  diff.rows.forEach((row, i) => {
-    out.push({ row, index: i });
-    const here = row.n ?? null;
+  const items = pairs ?? diff.rows.map((row, index) => ({ row, index }));
+  for (const item of items) {
+    out.push(item);
+    const here = (item.pair ? item.pair.right : item.row)?.n ?? null;
     if (here !== null) for (const n of pending.filter((n) => n.end === here)) out.push({ note: n });
-    if (i === composerAfter) out.push({ composer: true });
-  });
+    if (item.index === composerAfter) out.push({ composer: true });
+  }
   // The engine sends 5 000 rows at most: say where it stopped.
   if (diff.truncated) out.push({ cut: diff.rows.length });
   return out;
@@ -117,6 +122,7 @@ export function renderRow(item, ctx) {
   const { row, index } = item;
   const selected = ctx.selection && index >= ctx.selection[0] && index <= ctx.selection[1];
   const cursor = index === ctx.cursor ? cursorTint(t, ctx.focused) : null;
+  if (item.pair) return pairRow(item, { ...ctx, selected, cursor });
   return h_flex()
     .id(`d${index}`)
     .relative()
@@ -136,16 +142,54 @@ export function renderRow(item, ctx) {
         .child(div().absolute().top_0().bottom_0().left_0().w(2).bg(ctx.focused ? t.accent : t.dim)))
     .on_mouse_down("left", (e, cx) => ctx.onDown(index, e, cx))
     .on_mouse_move((_e, cx) => ctx.onMove(index, cx))
-    .children(
-      row.s.map(([text, fg, bg]) => {
-        // A span tinted like its row is painted once: twice would stack the
-        // translucent tint (darker boxes behind the text).
-        const own = Boolean(bg) && !selected && bg !== row.bg;
-        const behind = [selected ? t.selection : row.bg && color(row.bg, t), cursor, own && color(bg, t)].filter(Boolean);
-        const span = div().flex_none().child(text.replace(/ /g, "\u00a0"));
-        return span.when(Boolean(fg), (e) => e.text_color(readable(color(fg, t), behind, t))).when(own, (e) => e.bg(color(bg, t)));
-      }),
-    );
+    .children(spans(row.s, row.bg, { t, selected, cursor }));
+}
+
+// One row's spans as boxes, each in the colours it is drawn in: a span tinted
+// like its row is painted once (twice would stack the translucent tint), and
+// a colour too dim on what's behind it is lifted (readable).
+function spans(list, rowBg, { t, selected, cursor }) {
+  return list.map(([text, fg, bg]) => {
+    const own = Boolean(bg) && !selected && bg !== rowBg;
+    const behind = [selected ? t.selection : rowBg && color(rowBg, t), cursor, own && color(bg, t)].filter(Boolean);
+    const span = div().flex_none().child(text.replace(/ /g, "\u00a0"));
+    return span.when(Boolean(fg), (e) => e.text_color(readable(color(fg, t), behind, t))).when(own, (e) => e.bg(color(bg, t)));
+  });
+}
+
+// A side-by-side row: the old column and the new one, each clipped at its own
+// edge. The cursor's wash and bar and the selection run across both.
+function pairRow(item, ctx) {
+  const { t, selected, cursor } = ctx;
+  const { index, pair } = item;
+  const column = (row, old) =>
+    div()
+      .relative()
+      .flex()
+      .flex_1()
+      .min_w(0)
+      .h(ROW)
+      .overflow_hidden()
+      .when(!old, (e) => e.border_l(1).border_color(t.border))
+      .when(!row, (e) => e.bg(`${String(t.foreground).slice(0, 7)}0a`))
+      .when(Boolean(row?.bg), (e) => e.bg(color(row.bg, t)))
+      .when(selected, (e) => e.bg(t.selection))
+      .children(row ? spans(old ? oldColumn(row) : row.s, row.bg, ctx) : []);
+  return h_flex()
+    .id(`d${index}`)
+    .relative()
+    .w_full()
+    .h(ROW)
+    .flex_none()
+    .overflow_hidden()
+    .child(column(pair.left, true))
+    .child(column(pair.right, false))
+    .when(Boolean(cursor), (e) =>
+      e
+        .child(div().absolute().inset_0().bg(cursor))
+        .child(div().absolute().top_0().bottom_0().left_0().w(2).bg(ctx.focused ? t.accent : t.dim)))
+    .on_mouse_down("left", (e, cx) => ctx.onDown(index, e, cx))
+    .on_mouse_move((_e, cx) => ctx.onMove(index, cx));
 }
 
 // The cursor row's wash: the theme's text colour at 10% (6% when the pane
@@ -213,9 +257,15 @@ function composer(ctx) {
 // The selection's anchor for a note: new-side numbers of the rows in
 // [a, b], and the TUI's snippet (marker + text, at most 40 lines).
 export function noteRange(diff, a, b) {
+  return noteRangeOf(diff, Array.from({ length: Math.max(0, b - a + 1) }, (_, k) => a + k));
+}
+
+// The same for the engine rows at these indexes (side by side: the rows of
+// the display rows selected).
+export function noteRangeOf(diff, indexes) {
   const nums = [];
   let snippet = "";
-  for (let i = a; i <= b; i++) {
+  for (const i of indexes) {
     const r = diff.rows[i];
     if (!r || r.k === "fold") continue;
     nums.push(r.n ?? r.o ?? 0);

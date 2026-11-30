@@ -355,11 +355,14 @@ pub fn build(
         context_lines,
         tab_width,
         usize::MAX,
+        false,
     )
 }
 
 /// [`build`], with syntax colors for the first `rows` rows only (the rest
 /// stay plain): for a caller that shows no more than those.
+/// `ignore_space`: lines that differ only in whitespace are the same line
+/// (as `git diff -w`).
 #[allow(clippy::too_many_arguments)]
 pub fn build_within(
     path: &Path,
@@ -370,8 +373,18 @@ pub fn build_within(
     context_lines: usize,
     tab_width: usize,
     rows: usize,
+    ignore_space: bool,
 ) -> DiffDoc {
-    let mut doc = build_plain(path, old, new, hl, theme, context_lines, tab_width);
+    let mut doc = build_doc_of(
+        path,
+        old,
+        new,
+        hl,
+        theme,
+        context_lines,
+        tab_width,
+        ignore_space,
+    );
     if let Some(h) = doc
         .highlight_job_within(rows)
         .and_then(|job| job.run(hl, &mut || true))
@@ -391,6 +404,20 @@ pub fn build_plain(
     theme: crate::config::Theme,
     context_lines: usize,
     tab_width: usize,
+) -> DiffDoc {
+    build_doc_of(path, old, new, hl, theme, context_lines, tab_width, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_doc_of(
+    path: &Path,
+    old: &str,
+    new: &str,
+    hl: &Highlighter,
+    theme: crate::config::Theme,
+    context_lines: usize,
+    tab_width: usize,
+    ignore_space: bool,
 ) -> DiffDoc {
     // Tabs become spaces before anything else: the diff, the highlighting
     // (later, from the kept content) and the cells all see the same text.
@@ -430,10 +457,10 @@ pub fn build_plain(
     };
 
     let mut rows = Vec::new();
-    for change in TextDiff::from_lines(old, new).iter_all_changes() {
-        match change.tag() {
+    for (tag, oi, ni) in line_changes(old, new, &old_lines, &new_lines, ignore_space) {
+        match tag {
             ChangeTag::Equal => {
-                let (oi, ni) = (change.old_index().unwrap(), change.new_index().unwrap());
+                let (oi, ni) = (oi.unwrap(), ni.unwrap());
                 rows.push(Row::Context {
                     old_no: oi as u32 + 1,
                     new_no: ni as u32 + 1,
@@ -441,7 +468,7 @@ pub fn build_plain(
                 });
             }
             ChangeTag::Delete => {
-                let oi = change.old_index().unwrap();
+                let oi = oi.unwrap();
                 rows.push(Row::Deletion {
                     old_no: oi as u32 + 1,
                     code: line(&old_lines, oi),
@@ -449,7 +476,7 @@ pub fn build_plain(
                 });
             }
             ChangeTag::Insert => {
-                let ni = change.new_index().unwrap();
+                let ni = ni.unwrap();
                 rows.push(Row::Insertion {
                     new_no: ni as u32 + 1,
                     code: line(&new_lines, ni),
@@ -473,6 +500,40 @@ pub fn build_plain(
     doc.is_empty = is_empty;
     doc.rebuild();
     doc
+}
+
+/// The line-level changes of `old` → `new`: each one's tag and its line
+/// index on either side. `ignore_space`: lines are compared with every
+/// whitespace character left out (git's `-w`), so a re-indented or
+/// re-wrapped-in-spaces line is unchanged; its text, as shown, is the new
+/// side's.
+fn line_changes(
+    old: &str,
+    new: &str,
+    old_lines: &[&str],
+    new_lines: &[&str],
+    ignore_space: bool,
+) -> Vec<(ChangeTag, Option<usize>, Option<usize>)> {
+    if !ignore_space {
+        return TextDiff::from_lines(old, new)
+            .iter_all_changes()
+            .map(|c| (c.tag(), c.old_index(), c.new_index()))
+            .collect();
+    }
+    let squash = |lines: &[&str]| -> Vec<String> {
+        lines
+            .iter()
+            .map(|l| l.chars().filter(|c| !c.is_whitespace()).collect())
+            .collect()
+    };
+    let (old_key, new_key) = (squash(old_lines), squash(new_lines));
+    let old_key: Vec<&str> = old_key.iter().map(String::as_str).collect();
+    let new_key: Vec<&str> = new_key.iter().map(String::as_str).collect();
+    TextDiff::configure()
+        .diff_slices(&old_key, &new_key)
+        .iter_all_changes()
+        .map(|c| (c.tag(), c.old_index(), c.new_index()))
+        .collect()
 }
 
 // ---- word-level emphasis ---------------------------------------------------

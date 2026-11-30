@@ -380,6 +380,59 @@ fn diff_to_head_shows_the_branchs_commits_and_leaves_the_working_tree_out() {
     assert!(err.contains("only `head`"), "{err}");
 }
 
+#[test]
+fn diff_ignore_all_space_leaves_out_lines_that_differ_only_in_whitespace() {
+    let repo = fixture("json-diff-ignore-space");
+    let d = &repo.dir;
+    write(d, "code.txt", "fn a() {\n    one();\n    two();\n}\n");
+    common::git(d, &["add", "."]);
+    common::git(d, &["commit", "-q", "-m", "code"]);
+    // `one();` re-indented (whitespace only), `two();` really changed.
+    write(d, "code.txt", "fn a() {\n  one();\n  two( 2 );\n}\n");
+    let args = |extra: &[&'static str]| {
+        let mut a = vec!["diff", "--path", "code.txt", "--kind", "modified"];
+        a.extend_from_slice(extra);
+        a
+    };
+    // As git sees it: every line differs.
+    let plain = gv(d, &args(&[]));
+    let plain_marks = marks(&plain);
+    assert!(
+        plain_marks.iter().any(|m| m.starts_with("-    one();")),
+        "{plain_marks:?}"
+    );
+    assert!(plain.get("ignore_all_space").is_none());
+
+    // With -w: `one();` is the same line, shown as the new side has it; only
+    // the real change stays.
+    let ws = gv(d, &args(&["--ignore-all-space"]));
+    let m = marks(&ws);
+    assert_eq!(
+        m,
+        [
+            " fn a() {",
+            "   one();",
+            "-    two();",
+            "+  two( 2 );",
+            " }"
+        ]
+    );
+    assert_eq!(ws["ignore_all_space"], true);
+    assert_eq!(ws["first_change"], 3);
+    // Not the same rows: not the same hash.
+    assert_ne!(plain["hash"], ws["hash"]);
+
+    // Only whitespace changed: nothing to show.
+    write(d, "code.txt", "fn a() {\n  one();\n    two();\n}\n");
+    let none = gv(d, &args(&["--ignore-all-space"]));
+    assert_eq!(none["empty"], true);
+    assert!(!gv(d, &args(&[]))["empty"].as_bool().unwrap());
+    // It rides along with the other scopes: the staged side too.
+    common::git(d, &["add", "code.txt"]);
+    let staged = gv(d, &args(&["--cached", "--ignore-all-space"]));
+    assert_eq!(staged["empty"], true);
+}
+
 /// `git -C dir <args>`'s stdout.
 fn git_out(dir: &Path, args: &[&str]) -> String {
     let out = std::process::Command::new("git")

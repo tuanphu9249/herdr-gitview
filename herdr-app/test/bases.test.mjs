@@ -8,25 +8,34 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-const { VIEWS, DEFAULT_VIEW, viewById, nextView, toggleLabel, emptyText } = await import("../mods/gitview/views.js");
+const { VIEWS, DEFAULT_VIEW, FALLBACK_VIEW, viewById, nextView, toggleLabel, emptyText, menuTitle } = await import("../mods/gitview/views.js");
 const { parseRefs, parseLog, baseOptions, filterOptions, isCurrent, pickOf, resolveBase, baseArgs, carries, loadLists } = await import("../mods/gitview/bases.js");
 
-test("the views: Uncommitted (the default) is the work tree's; Branch and Committed are against a base", () => {
-  assert.deepEqual(VIEWS.map((v) => v.id), ["uncommitted", "branch", "committed"]);
-  assert.equal(DEFAULT_VIEW, "uncommitted");
-  assert.deepEqual(VIEWS.map((v) => [v.scope, v.actsOnWork, v.usesBase, v.to]), [["worktree", true, false, null], ["branch", false, true, null], ["branch", false, true, "head"]]);
-  assert.equal(viewById("nonsense").id, "uncommitted");
+test("the views: Since is the default and works on the tree against a base; Uncommitted is the fallback; Branch and Committed are against a base", () => {
+  assert.deepEqual(VIEWS.map((v) => v.id), ["since", "uncommitted", "branch", "committed"]);
+  assert.equal(DEFAULT_VIEW, "since");
+  assert.equal(FALLBACK_VIEW, "uncommitted");
+  assert.deepEqual(VIEWS.map((v) => [v.scope, v.actsOnWork, v.usesBase, v.to]), [["branch", true, true, null], ["worktree", true, false, null], ["branch", false, true, null], ["branch", false, true, "head"]]);
+  assert.equal(viewById("nonsense").id, "since");
 });
 
 test("w goes to the next view and round again; its label names every view", () => {
+  assert.equal(nextView("since").id, "uncommitted");
   assert.equal(nextView("uncommitted").id, "branch");
   assert.equal(nextView("branch").id, "committed");
-  assert.equal(nextView("committed").id, "uncommitted");
-  assert.equal(toggleLabel(), "uncommitted / branch / committed");
+  assert.equal(nextView("committed").id, "since");
+  assert.equal(toggleLabel(), "since / uncommitted / branch / committed");
+});
+
+test("the menu names the Since view by its base", () => {
+  assert.equal(menuTitle(viewById("since"), "main"), "Since main");
+  assert.equal(menuTitle(viewById("since")), "Since base");
+  assert.equal(menuTitle(viewById("branch"), "main"), "Branch");
 });
 
 test("the empty text: Committed says HEAD is the merge-base, the others keep theirs", () => {
   assert.equal(emptyText(viewById("branch"), "main"), "No changes");
+  assert.equal(emptyText(viewById("since"), "main"), "No changes since main");
   assert.match(emptyText(viewById("committed"), "origin/main"), /^Nothing committed yet: HEAD is the merge-base with origin\/main/);
   assert.match(emptyText(viewById("committed")), /with the base/);
 });

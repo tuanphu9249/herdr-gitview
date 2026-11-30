@@ -10,6 +10,9 @@
 // (`l`) and a commit's files, the notes (`n`). Herdr-gitview's engine does
 // the git (`herdr-gitview json …`, `--on <machine>` for a remote space).
 // Commands: `gitview.key:<key>`, `gitview.file:<path>`, `gitview.commit:<msg>`.
+//
+// The list can be narrowed (the lens, filelist.js): `/` types a filter over
+// the files' paths, `E` hides the files marked viewed (`e` marks one).
 
 import { View } from "gpui-kit";
 import { v_flex, InputState, ScrollHandle, TextareaState } from "gpui-base";
@@ -17,21 +20,23 @@ import { exec, focused, notify, panes, props, settings, shared, theme } from "he
 import { Tracer, event, run } from "./telemetry.js";
 import { endTerminal, gv, labelled, message, onArgs } from "./engine.js";
 import { diffArgs, isDark, sameFile, sameShown } from "./model.js";
-import { allowed, confirmDiscard, sendNotes, takeDiscard } from "./actions.js";
-import { answer, askIn, basePick, cursorIn, handoffIn, setBasePick, setIgnoredDirs, handoffs, liveView, notesKey, notesOf, setHandoff, setTreeMode, setView, treeMode, viewIn } from "./shared.js";
+import { allowed, confirmDiscard, engineSection, sendNotes, takeDiscard } from "./actions.js";
+import { answer, askIn, basePick, cursorIn, handoffIn, hideViewed, setBasePick, setHideViewed, setIgnoredDirs, setViewedMarks, handoffs, liveView, notesKey, notesOf, setHandoff, setTreeMode, setView, treeMode, viewedMarks, viewedSeq, viewIn } from "./shared.js";
 import { diffPane, panelDiffPanes, panelState, herdrNvimPanes } from "./layout.js";
 import { Flash, Loads, commandLoop, debounced, followStamp, stampMoved, watch } from "./modkit.js";
 import { listPlacement } from "./placement.js";
 import { staleWhy } from "./notice.js";
 import { closeEditorOf, editorIn, editorState, liveEditor, quitEditor, setEditor } from "./editors.js";
 import { FileList } from "./filelist.js";
+import { marksMap, withMarks } from "./viewed.js";
+import { hasBase, sinceStatus } from "./since.js";
 import { History } from "./history.js";
 import { knowEditor, openNvim } from "./nvim.js";
 import { Scroller } from "./scroller.js";
 import { footer } from "./chrome.js";
 import { chipsFor, handleKey, runCommand, showKeys } from "./keys.js";
 import { MODES } from "./modes.js";
-import { DEFAULT_VIEW, nextView, viewById } from "./views.js";
+import { DEFAULT_VIEW, FALLBACK_VIEW, nextView, viewById } from "./views.js";
 import { baseArgs, baseOptions, carries, loadLists, pickOf, resolveBase } from "./bases.js";
 import { SHOWN_MAX, shownBases } from "./viewbar.js";
 import { committedStatus, filesArgs, rangeOf } from "./committed.js";
@@ -39,6 +44,10 @@ import { committedStatus, filesArgs, rangeOf } from "./committed.js";
 // exec gives up on a program after 30 s: a commit that took that long may
 // still be running (a slow hook) or have finished.
 const EXEC_LIMIT_MS = 29000;
+
+// How long a repo with no base other than itself stays in the fallback view
+// before the default is tried again.
+const AUTO_VIEW_MS = 60000;
 
 export default class GitList extends View {
   init(_props, cx) {
@@ -64,7 +73,28 @@ export default class GitList extends View {
     this.commitInput.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
     this.width = 0;
     this.mode = "files";
-    this.viewId = DEFAULT_VIEW; // views.js: which file list (uncommitted, branch, committed)
+    this.viewId = DEFAULT_VIEW; // views.js: which file list (since, uncommitted, branch, committed)
+    // `chosen`: the person picked the view (the menu, `w`). Until then a repo
+    // opens in the default view, or in the fallback when it has no base other
+    // than itself (loadStatus, adoptView); `autoViews` remembers that, by
+    // folder, for a minute (then the repo is looked at again).
+    this.chosen = false;
+    this.autoViews = new Map();
+    // The filter and the hidden viewed files (filelist.js lens); the viewed
+    // marks as the store last had them (viewed.js).
+    this.lens = { query: "", hide: hideViewed(), marks: marksMap(viewedMarks()) };
+    this.marksSeq = viewedSeq();
+    this.filterInput = InputState.new({ placeholder: "Filter files" });
+    this.filterOpen = false; // the filter's field shows (typing, or a filter kept)
+    this.filtering = false; // ... and has the keys
+    this.filterInput.on("change", (_e, cx) => this.setQuery(this.filterInput.value(), cx));
+    this.filterInput.on("submit", (_e, cx) => { this.handle.focus(); cx.notify(); }); // keeps the filter, the keys go back to the list
+    this.filterInput.on("focus", (_e, cx) => {
+      this.filtering = true;
+      if (!this.viaApp) this.focusList(cx, { then: "filter" }); // as the commit message: the app's focus comes too
+      cx.notify();
+    });
+    this.filterInput.on("blur", (_e, cx) => { this.filtering = false; cx.notify(); });
     // The header's menus (viewbar.js): `menu` is the one open ("view", "base").
     // The base picker's search, its list's scroll, its highlighted row, and
     // the lists it shows (bases.js; loaded each time it opens).
@@ -112,6 +142,11 @@ export default class GitList extends View {
         this.loads.revive(cx, r.before);
         cx.notify();
       }
+      // Marks another copy of the list wrote (viewed.js, shared.js).
+      if (this.syncMarks()) {
+        this.relens();
+        cx.notify();
+      }
       if (!this.stale()) return;
       this.notice(cx);
       cx.notify();
@@ -148,7 +183,7 @@ export default class GitList extends View {
   // Whether the list shows itself focused: it has the keys, and the app's
   // focus came with them (else the app's ring is on another pane).
   showsFocus() {
-    const has = this.handle.is_focused() || this.typing;
+    const has = this.handle.is_focused() || this.typing || this.filtering;
     if (!has) this.viaApp = false;
     return has && Boolean(this.viaApp);
   }
@@ -261,7 +296,7 @@ export default class GitList extends View {
       return answer(tab, a.seq, row ? null : a.op === "next" ? "last file" : "first file");
     }
     if (!["stage", "unstage", "discard"].includes(a.op) || !v || v.commit) return answer(tab, a.seq);
-    this.act([a.op, "--section", v.section, "--", v.path], { root: v.root, on: v.on }, cx, { tab, seq: a.seq });
+    this.act([a.op, "--section", engineSection(v.section), "--", v.path], { root: v.root, on: v.on }, cx, { tab, seq: a.seq });
     if (a.op === "discard") this.confirmClosing(); // the pane's confirm
   }
 
@@ -510,6 +545,7 @@ export default class GitList extends View {
   // spinner.
   refresh(cx, { poll = false, quiet = poll, why = "" } = {}) {
     event("list", { refresh: why });
+    this.adoptView();
     this.ctx = this.context();
     if (!this.ctx.cwd) {
       this.work = null;
@@ -546,7 +582,7 @@ export default class GitList extends View {
       const same = old && old.where.root === where.root && old.where.on === where.on && old.status.scope === status.scope;
       if (same) old.update(status, where);
       else {
-        this.work = new FileList(status, where, (this.folds[this.viewId] ??= new Set()));
+        this.work = new FileList(status, where, (this.folds[this.viewId] ??= new Set()), this.lens);
         this.work.rebuild(treeMode());
         this.commitFiles = null;
         this.setMode("files", cx);
@@ -586,8 +622,49 @@ export default class GitList extends View {
   // the base asked for is asked again. A pick that can't be resolved (the
   // branch is gone) is dropped, with a message, and the default shows.
   async loadStatus(ctx, old, poll) {
+    if (this.viewDef().id === "since") {
+      const status = await this.sinceStatus(ctx, old, poll);
+      if (status) return status;
+      // No base other than the branch itself, in a view nobody picked: the
+      // Uncommitted view, here and on the next looks (adoptView).
+    }
     const status = await this.baseStatus(ctx, old, poll);
     return this.viewDef().to ? this.committedStatus(status, ctx) : status;
+  }
+
+  // The Since view's list (since.js): the branch status (the base, HEAD and
+  // the merge-base → working tree totals), the committed files and the
+  // working tree's status, the last two together. Null when the view was
+  // never picked and the repo has no base other than itself (no commits yet,
+  // or on the trunk): `viewId` is then the fallback, and the caller loads that.
+  async sinceStatus(ctx, old, poll) {
+    let branch = null;
+    try {
+      branch = await this.baseStatus(ctx, old, poll);
+    } catch (e) {
+      if (this.chosen || /not (inside )?a git repository/.test(message(e))) throw e;
+    }
+    if (!branch || (!this.chosen && !hasBase(branch))) {
+      this.viewId = FALLBACK_VIEW;
+      this.autoViews.set(`${ctx.on ?? ""}:${ctx.cwd}`, { view: FALLBACK_VIEW, at: Date.now() });
+      return null;
+    }
+    const range = rangeOf(branch);
+    const sub = this.noSubmodules.has(ctx.key) ? ["--ignore-submodules"] : [];
+    const [work, files] = await Promise.all([
+      gv(["status", "--repo", branch.root, "--root", "--scope", "worktree", ...sub, ...onArgs(ctx.on)]),
+      range ? gv(filesArgs(branch, range, ctx.on)) : null,
+    ]);
+    return sinceStatus(work, branch, files?.files);
+  }
+
+  // An undecided view (nobody picked one) is the repo's: the fallback where
+  // loadStatus found no base, else the default.
+  adoptView() {
+    if (this.chosen) return;
+    const loc = this.place.context(this.ctx);
+    const auto = this.autoViews.get(`${loc.on ?? ""}:${loc.cwd}`);
+    this.viewId = auto && Date.now() - auto.at < AUTO_VIEW_MS ? auto.view : DEFAULT_VIEW;
   }
 
   // The Committed view's list (committed.js): the files of merge-base →
@@ -673,6 +750,13 @@ export default class GitList extends View {
       // pane reloads it, and its header follows the counts.
       const now = work.viewFor(there);
       if (!sameShown(now, view)) this.show(there);
+      return;
+    }
+    // The filter or the hidden viewed files keep it out of the rows: it is
+    // still a file of the list, and the pane keeps it (and follows its rev).
+    const hidden = work.entry(view.path, view.section);
+    if (hidden) {
+      if (!sameShown(work.viewFor(hidden), view)) this.show(hidden);
       return;
     }
     const next = work.shownFile();
@@ -858,8 +942,8 @@ export default class GitList extends View {
     row = row ?? list?.row();
     event("list", { rowAction: op, row: row?.key ?? null, mode: this.mode, scope: this.scope });
     if (!row || !MODES[this.mode].actsOnWork || !this.viewDef().actsOnWork) return;
-    const section = row.section.id;
-    if (!allowed(op, section)) return this.flash.set(`can't ${op} in ${row.section.title}`);
+    const section = engineSection(row.section.id);
+    if (!allowed(op, row.section.id)) return this.flash.set(`can't ${op} in ${row.section.title}`);
     const paths = list.filesOf(row);
     if (!paths.length) return;
     if (op !== "discard") return this.act([op, "--section", section, "--", ...paths], list.where, cx);
@@ -963,6 +1047,7 @@ export default class GitList extends View {
   // (followSelection).
   setView(id, cx) {
     this.menu = null;
+    this.chosen = true;
     if (id === this.viewId) return;
     this.viewId = viewById(id).id;
     this.setMode("files", cx);
@@ -1002,14 +1087,18 @@ export default class GitList extends View {
   // The picker's button: the base the list is against now (the engine's
   // when none is picked), else what is picked, else a placeholder.
   baseLabel() {
-    return this.work?.status.base?.label ?? this.pick()?.label ?? "base";
+    return this.work?.status.base?.label ?? this.pick()?.label ?? this.knownBase() ?? "base";
+  }
+
+  // The engine's own base of this repo, when a status has said it.
+  knownBase() {
+    const w = this.work?.where;
+    return w && this.defaultBase?.key === notesKey(w.on, w.root) ? this.defaultBase.label : null;
   }
 
   // The picker's rows (bases.js): the default, the refs, the commits.
   baseOptions() {
-    const w = this.work?.where;
-    const known = w && this.defaultBase?.key === notesKey(w.on, w.root) ? this.defaultBase.label : null;
-    return baseOptions({ defaultLabel: known, refs: this.bases.refs ?? [], commits: this.bases.commits });
+    return baseOptions({ defaultLabel: this.knownBase(), refs: this.bases.refs ?? [], commits: this.bases.commits });
   }
 
   // The picker opened: an empty search with the keyboard in it, and the
@@ -1117,6 +1206,83 @@ export default class GitList extends View {
     else if (!sameFile(view, this.work.viewFor(row))) this.select(row, cx, { open: false, browse: false });
   }
 
+  // ---- viewed marks and the filter (the lens, filelist.js) ---------------------------
+
+  // `e`: the selected file is viewed, or not any more (viewed.js).
+  toggleViewed(cx) {
+    const list = this.work;
+    const row = list?.row();
+    if (this.mode !== "files" || !list) return;
+    if (row?.kind !== "file") return this.flash.set("select a file to mark it viewed");
+    this.setMarks([list.markFor(row, !list.isViewed(row.section, row.file))], cx);
+  }
+
+  // The marks changes into the shared store (read afresh: another copy may
+  // have written), and the list from them.
+  setMarks(changes, cx) {
+    const next = withMarks(viewedMarks(), changes);
+    setViewedMarks(next);
+    this.marksSeq = viewedSeq();
+    this.lens.marks = marksMap(next);
+    this.relens();
+    cx.notify();
+  }
+
+  // Whether another copy changed the marks since this one read them.
+  syncMarks() {
+    const seq = viewedSeq();
+    if (seq === this.marksSeq) return false;
+    this.marksSeq = seq;
+    this.lens.marks = marksMap(viewedMarks());
+    return true;
+  }
+
+  // `E`: hide the viewed files, or show them again.
+  toggleHide(cx) {
+    this.lens.hide = !this.lens.hide;
+    setHideViewed(this.lens.hide);
+    this.relens();
+    this.flash.set(this.lens.hide ? "viewed files are hidden (E shows them)" : "viewed files are shown");
+    cx.notify();
+  }
+
+  // The lens changed: the list's rows again. The selection stays on its row,
+  // else moves to the nearest. An open diff pane keeps its file (the
+  // selection moves, not the pane: followSelection), so typing a filter
+  // doesn't switch the diff under the reader.
+  relens() {
+    const list = this.work;
+    if (!list) return;
+    list.relens();
+    if (!list.rows.length) this.scroll.top = 0;
+    else this.reveal(list.selectedIndex(), { margin: 28 });
+  }
+
+  // `/`: the filter's field, with the keys in it.
+  openFilter(cx) {
+    if (this.mode !== "files" || !this.work) return;
+    this.filterOpen = true;
+    this.filterInput.focus();
+    cx.notify();
+  }
+
+  setQuery(query, cx) {
+    if (query === this.lens.query) return;
+    this.lens.query = query;
+    this.relens();
+    cx.notify();
+  }
+
+  // esc (in the field, or on the list with a filter kept): no filter, the
+  // keys on the list.
+  clearFilter(cx) {
+    this.filterOpen = false;
+    this.filterInput.set_value("");
+    this.setQuery("", cx);
+    this.handle.focus();
+    cx.notify();
+  }
+
   // ---- notes ----------------------------------------------------------------
 
   notesKey() {
@@ -1181,7 +1347,7 @@ export default class GitList extends View {
     return {
       tab: this.tab(),
       mode: this.mode,
-      focused: this.handle.is_focused() || Boolean(this.typing),
+      focused: this.handle.is_focused() || Boolean(this.typing) || this.filtering,
       viaApp: Boolean(this.viaApp),
       body,
       spinner: this.loads.shown(),
@@ -1238,16 +1404,22 @@ export default class GitList extends View {
       })
       .on_key_down((e, cx) => {
         if (this.menu) return; // an open menu (viewbar.js) has the keys
+        const said = this.flash.at; // (a message the key itself sets stays)
         if (this.typing) {
           if (e.key !== "escape") return;
           this.handle.focus(); // esc leaves the commit message
+        } else if (this.filtering) {
+          // The field types; enter keeps the filter (its `submit`), esc drops it.
+          if (e.key !== "escape") return;
+          this.clearFilter(cx);
         } else if (!this.key(e, cx)) return;
         this.tr.line("input", { key: e.key, mode: this.mode, scope: this.scope, row: this.list()?.row()?.key ?? null });
-        this.flash.clear();
+        if (this.flash.at === said) this.flash.clear();
         cx.stop_propagation();
         cx.notify();
       })
       .child(mode.header(this, t, notes))
+      .children([mode.bar?.(this, t)].filter(Boolean))
       .child(mode.body(this, t, focused, notes))
       .children([mode.under?.(this, t)].filter(Boolean))
       .child(footer(t, { flash: this.flash.text, chips: chipsFor(this), width: this.width, onKeys: () => showKeys(this) }));

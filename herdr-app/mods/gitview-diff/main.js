@@ -9,8 +9,9 @@
 // the cursor; v or a drag selects; a writes a note on the selection (enter
 // saves, esc cancels); enter opens nvim at the cursor (on a fold: unfolds);
 // s/u/x stage, unstage, discard the file; J/K next/previous file of the
-// list; m Diff or Preview (markdown, images, SVGs: preview.js); p sends the
-// notes; esc clears. Commands: `gitview-diff.key:<key>`, `gitview-diff.note:<text>`,
+// list; m Diff or Preview (markdown, images, SVGs: preview.js); | side by side
+// (a pane 900 px wide or more: sidebyside.js); w hides whitespace changes; p
+// sends the notes; esc clears. Commands: `gitview-diff.key:<key>`, `gitview-diff.note:<text>`,
 // `gitview-diff.drag:<line>:<line>`, `gitview-diff.close`.
 
 import { View, div } from "gpui-kit";
@@ -20,7 +21,7 @@ import { Tracer, run } from "./telemetry.js";
 import { gv, message } from "./engine.js";
 import { baseSection, diffArgs, isDark, sameFile, sameShown } from "./model.js";
 import { allowed, confirmDiscard, sendNotes, takeDiscard } from "./actions.js";
-import { addNote, answerIn, ask, cursorIn, liveView, notesKey, notesOf, previewOff, removeNotes, setCursor, setPreviewOff, viewIn } from "./shared.js";
+import { addNote, answerIn, ask, cursorIn, diffSide, diffWs, liveView, notesKey, notesOf, previewOff, removeNotes, setCursor, setDiffSide, setDiffWs, setPreviewOff, viewIn } from "./shared.js";
 import { diffPane } from "./layout.js";
 import { Flash, Loads, commandLoop, debounced, keyEvent, keyName, takeKeyboard } from "./modkit.js";
 import { panePlacement } from "./placement.js";
@@ -30,6 +31,7 @@ import { diffHeader, footer } from "./chrome.js";
 import { actionFor, chipsOf, toggleKeys } from "./keymap.js";
 import { loadPreview, previewBody, previewKind } from "./preview.js";
 import * as diffs from "./diffview.js";
+import { MIN_WIDTH, indexOf, newSide, pairRows, rowsOf } from "./sidebyside.js";
 
 const EMPTY = { rows: [] };
 
@@ -52,6 +54,8 @@ const KEYS = [
   { caps: ["a"], label: "note", rank: 6, when: diffShown, on: { a: inDiff((v) => v.annotate()) } },
   { caps: ["enter"], label: (v) => editorLabel(v.view?.root, v.view?.on), rank: 3, on: { enter: (v, cx) => v.enterKey(cx), e: (v, cx) => v.edit(null, cx) } },
   { caps: ["J", "K"], label: "next / previous file", rank: 7, on: { J: (v, cx) => v.nextFile(1, cx), K: (v, cx) => v.nextFile(-1, cx) } },
+  { caps: ["|"], label: "side by side", rank: 7.5, when: diffShown, on: { "|": (v, cx) => v.toggleSide(cx) } },
+  { caps: ["w"], label: "hide whitespace changes", rank: 7.6, when: diffShown, on: { w: (v, cx) => v.toggleWs(cx) } },
   { caps: ["x"], label: "discard", rank: 8, on: { x: (v, cx) => v.act("discard", cx) } },
   { caps: ["p"], label: "send notes", rank: 9, on: { p: (v, cx) => v.send(cx) } },
   { caps: ["r"], label: "reload", on: { r: (v, cx) => v.reload(cx) } },
@@ -66,6 +70,7 @@ const NOTE_KEYS = [{ caps: ["enter"], label: "save the note", rank: 1, on: {} },
 const noteSide = (v) => (!v || v.commit || baseSection(v.section) ? null : Boolean(v.cached));
 
 const OLD_ENGINE = "the Committed view needs a newer herdr-gitview binary (its diff can't end at HEAD): run herdr-app/install.sh";
+const OLD_ENGINE_WS = "hiding whitespace changes needs a newer herdr-gitview binary: run herdr-app/install.sh";
 
 export default class GitDiff extends View {
   init(_props, cx) {
@@ -87,6 +92,9 @@ export default class GitDiff extends View {
     this.anchor = null;
     this.dragging = false;
     this.unfold = false;
+    this.side = diffSide(); // side by side wanted (shared: kept for the next pane); sbs() says whether it shows
+    this.ws = diffWs(); // whitespace changes hidden
+    this.saidNarrow = false; // said once that the pane is too narrow for two columns
     this.width = shared("gitview.paneWidth") ?? 0; // the last pane's: a new pane lays out right away
     this.preview = null; // {view, kind, …} (preview.js), or {view, failed}
     this.diffView = null; // the view `diff` is of
@@ -144,6 +152,16 @@ export default class GitDiff extends View {
     if (isDark(theme().background) !== this.dark) {
       this.dark = !this.dark;
       this.reload(cx);
+    }
+    // Another pane's toggles (shared; a new pane reads them in init).
+    if (diffWs() !== this.ws) {
+      this.ws = !this.ws;
+      if (this.view) this.loadDiff(cx, { keep: true, quiet: true });
+    }
+    if (diffSide() !== this.side) {
+      const was = this.sbs();
+      this.side = !this.side;
+      this.layoutChanged(was, cx);
     }
     const stored = viewIn(this.tab());
     if ((stored?.seq ?? 0) === this.seq) return;
@@ -253,14 +271,17 @@ export default class GitDiff extends View {
       const { keep, line } = this.asked ?? { keep: true, line: null };
       this.asked = null;
       if (!view) return;
-      const args = diffArgs(view, { dark: this.dark, unfold: this.unfold });
+      const ignoreSpace = this.ws;
+      const args = diffArgs(view, { dark: this.dark, unfold: this.unfold, ignoreSpace });
       const again = keep && !line && sameFile(this.diffView, view) && JSON.stringify(args) === this.diffArgs;
       let diff;
       try {
-        diff = await gv(again && this.diff.hash ? diffArgs(view, { dark: this.dark, unfold: this.unfold, unless: this.diff.hash }) : args);
+        diff = await gv(again && this.diff.hash ? diffArgs(view, { dark: this.dark, unfold: this.unfold, ignoreSpace, unless: this.diff.hash }) : args);
         // An engine from before `--to head` ignores it and shows the base
-        // against the working tree: not what this view says. Say so.
+        // against the working tree: not what this view says. Say so (and
+        // the same for `--ignore-all-space`).
         if (view.to && !diff.same && diff.to !== view.to) throw new Error(OLD_ENGINE);
+        if (ignoreSpace && !diff.same && !diff.ignore_all_space) throw new Error(OLD_ENGINE_WS);
         // The rows shown are still right; the cursor record follows the
         // file anyway (back from another file's Preview, the same diff).
         if (diff.same) return this.publishCursor();
@@ -297,6 +318,9 @@ export default class GitDiff extends View {
       }
       this.cursor = Math.min(this.cursor, Math.max(0, n - 1));
       if (this.anchor !== null) this.anchor = Math.min(this.anchor, Math.max(0, n - 1));
+      // Side by side the cursor stands on a display row's own engine row.
+      this.cursor = this.snap(this.cursor);
+      if (this.anchor !== null) this.anchor = this.snap(this.anchor);
       this.publishCursor();
     });
   }
@@ -304,8 +328,15 @@ export default class GitDiff extends View {
   // Row i as a line: its new-side number, else its old side's (null: a
   // fold, nothing).
   lineKey(i) {
-    const r = i === null ? null : this.diff.rows[i];
+    const r = i === null ? null : this.rowFor(i);
     return r ? (r.n ? { n: r.n } : r.o ? { o: r.o } : null) : null;
+  }
+
+  // The engine row the cursor on display row `i` is about: its new side's
+  // when side by side (the line a note or the editor means), else row i.
+  rowFor(i) {
+    const it = this.sbs() ? this.pairs().find((p) => p.index === i) : null;
+    return it?.pair ? it.pair.right ?? it.pair.left : this.diff.rows[i];
   }
 
   // The row of that line in the diff now; a line that went: the nearest.
@@ -328,6 +359,8 @@ export default class GitDiff extends View {
   // The line under row i (a deleted line: the next line that's there).
   lineAt(i) {
     const rows = this.diff.rows;
+    const own = this.sbs() ? newSide(this.pairs(), i) : null;
+    if (own !== null && rows[own]?.n) return rows[own].n;
     for (let j = i; j < rows.length; j++) if (rows[j]?.n) return rows[j].n;
     for (let j = i; j >= 0; j--) if (rows[j]?.n) return rows[j].n;
     return this.diff.first_change ?? 1;
@@ -352,13 +385,95 @@ export default class GitDiff extends View {
     setCursor(tab, { root: v.root, on: v.on, path: v.path, section: v.section, commit: v.commit, line, preview });
   }
 
+  // ---- side by side and whitespace -------------------------------------------------
+
+  // The pane's width in the px a script writes (the window's divided by the app's zoom).
+  scriptWidth() {
+    const z = Number(settings()?.zoom);
+    return this.width / (Number.isFinite(z) && z > 0 ? z : 1);
+  }
+
+  // Whether the diff shows in two columns now: wanted, and the pane wide
+  // enough (sidebyside.js MIN_WIDTH); else inline.
+  sbs() {
+    return this.side && this.scriptWidth() >= MIN_WIDTH;
+  }
+
+  // The display rows of this diff side by side (made once per diff).
+  pairs() {
+    if (this.pairsOf !== this.diff) {
+      this.pairsOf = this.diff;
+      this.pairsList = pairRows(this.diff.rows);
+    }
+    return this.pairsList;
+  }
+
+  // The engine row a cursor on row `i` is kept on in the layout shown now.
+  snap(i) {
+    return this.sbs() ? indexOf(this.pairs(), i) ?? i : i;
+  }
+
+  // `|`, or the header's button.
+  toggleSide(cx) {
+    if (this.inPreview()) return this.flash.set("that works in Diff: m switches");
+    const was = this.sbs();
+    this.side = !this.side;
+    setDiffSide(this.side);
+    this.saidNarrow = false;
+    if (this.side && this.scriptWidth() < MIN_WIDTH) this.sayNarrow();
+    this.layoutChanged(was, cx);
+  }
+
+  // Said once each time: the pane has no room for two columns.
+  sayNarrow() {
+    if (this.saidNarrow) return;
+    this.saidNarrow = true;
+    this.flash.set(`side by side needs a pane ${MIN_WIDTH} px wide: showing inline`);
+  }
+
+  // The layout (inline or two columns) may have changed (the toggle, the
+  // pane's width, another pane's choice): the cursor and the selection go to
+  // rows the new layout has, and the cursor stays where it is on the screen.
+  layoutChanged(was, cx) {
+    const now = this.sbs();
+    if (now === was) return;
+    const offset = this.rowOffset(this.cursor);
+    const items = this.pairs();
+    // Leaving two columns: on the new side's row (the line the cursor meant).
+    const own = (i) => (now ? this.snap(i) : items.find((p) => p.index === i)?.ri ?? i);
+    this.cursor = own(this.cursor);
+    if (this.anchor !== null) this.anchor = own(this.anchor);
+    if (offset !== null) this.pendingAnchor = { row: this.cursor, offset };
+    // The note being written sat in the other layout's rows.
+    if (this.pendingNote) {
+      this.pendingNote = null;
+      this.focusHere(cx);
+    }
+    this.publishCursor();
+  }
+
+  // `w`, or the header's button: whitespace-only changes out of the diff
+  // (the engine's `--ignore-all-space`); kept for the next pane.
+  toggleWs(cx) {
+    if (this.inPreview()) return this.flash.set("that works in Diff: m switches");
+    this.ws = !this.ws;
+    setDiffWs(this.ws);
+    this.flash.set(this.ws ? "whitespace changes are hidden (w shows them)" : "whitespace changes are shown");
+    if (this.view) this.loadDiff(cx, { keep: true });
+  }
+
   // ---- moving -------------------------------------------------------------------
 
   line(delta) {
     const n = this.diff.rows.length;
     if (!n) return;
     this.cursorMoved = true;
-    this.cursor = Math.min(n - 1, Math.max(0, this.cursor + delta));
+    if (this.sbs()) {
+      // One display row at a time (a removed row and the added one beside it are one).
+      const items = this.pairs();
+      const at = Math.max(0, items.findIndex((p) => p.index === this.cursor));
+      this.cursor = items[Math.min(items.length - 1, Math.max(0, at + delta))].index;
+    } else this.cursor = Math.min(n - 1, Math.max(0, this.cursor + delta));
     this.pendingReveal = { row: this.cursor, margin: diffs.ROW * 2 };
     this.publishCursor();
   }
@@ -449,7 +564,7 @@ export default class GitDiff extends View {
     if (this.inPreview()) return this.flash.set("notes work in Diff: m switches");
     if (v.commit || baseSection(v.section)) return this.flash.set("notes work on staged/unstaged changes only");
     const [a, b] = this.selection() ?? [this.cursor, this.cursor];
-    const range = diffs.noteRange(this.diff, a, b);
+    const range = this.sbs() ? diffs.noteRangeOf(this.diff, rowsOf(this.pairs(), a, b)) : diffs.noteRange(this.diff, a, b);
     if (!range) return this.flash.set("select some code to note (v or drag)");
     this.pendingNote = { file: v.path, section: v.section, cached: noteSide(v), ...range, after: b };
     this.composer.set_value("");
@@ -511,8 +626,8 @@ export default class GitDiff extends View {
       // A mouse drag over new-side lines <a> to <b>, for scripts.
       const [a, b] = rest.map(Number).map((n) => this.diff.rows.findIndex((r) => r.n === n));
       if (a < 0 || b < 0) return this.flash.set(`no lines ${rest.join("-")}`);
-      this.down(a, { click_count: 1, modifiers: {} }, cx);
-      this.over(b, cx);
+      this.down(this.snap(a), { click_count: 1, modifiers: {} }, cx);
+      this.over(this.snap(b), cx);
       this.up(cx);
     } else if (what === "note") {
       this.annotate();
@@ -557,7 +672,7 @@ export default class GitDiff extends View {
 
   // What a render notices, woken in the kick task (never work from render).
   renderLook() {
-    if ((viewIn(this.tab())?.seq ?? 0) !== this.seq || isDark(theme().background) !== this.dark || this.loads.panesMoved()) this.kick();
+    if ((viewIn(this.tab())?.seq ?? 0) !== this.seq || isDark(theme().background) !== this.dark || this.loads.panesMoved() || diffSide() !== this.side || diffWs() !== this.ws) this.kick();
   }
 
   // What the body shows: {kind: "diff" | "preview" | null, old}: the shown
@@ -607,9 +722,10 @@ export default class GitDiff extends View {
     const notes = key && of && side !== null ? notesOf(key).filter((n) => n.file === of.path && Boolean(n.cached) === side) : [];
     // The display rows and their heights only when what they're made of
     // changed (a render comes on every wheel tick and any shared write).
-    const dispKey = [this.diff, notes.map((n) => `${n.id}:${n.text.length}`).join(), this.pendingNote ? this.pendingNote.after : -1];
+    const pairs = this.sbs() ? this.pairs() : null;
+    const dispKey = [this.diff, notes.map((n) => `${n.id}:${n.text.length}`).join(), this.pendingNote ? this.pendingNote.after : -1, pairs];
     if (!this.dispKey || dispKey.some((k, i) => k !== this.dispKey[i])) {
-      this.display = diffs.displayRows(this.diff, notes, dispKey[2]);
+      this.display = diffs.displayRows(this.diff, notes, dispKey[2], pairs);
       this.scroll.measure(this.display.map(diffs.rowSize));
       this.dispKey = dispKey;
     }
@@ -679,14 +795,19 @@ export default class GitDiff extends View {
       .on_mouse_up("left", (_e, cx) => this.up(cx))
       .on_size_change((size, cx) => {
         if (size.width === this.width) return;
+        const was = this.sbs();
         this.width = size.width;
         if (Math.abs((shared("gitview.paneWidth") ?? 0) - size.width) > 20) setShared("gitview.paneWidth", Math.round(size.width));
+        if (this.side && this.scriptWidth() < MIN_WIDTH) this.sayNarrow();
+        else if (this.scriptWidth() >= MIN_WIDTH) this.saidNarrow = false;
+        this.layoutChanged(was, cx);
         cx.notify();
       })
       .on_key_down((e, cx) => {
+        const said = this.flash.at; // (a message the key itself sets stays)
         if (!this.key(e, cx)) return;
         this.tr.line("input", { key: e.key, shift: Boolean(e.modifiers?.shift), file: this.view?.path ?? null, cursor: this.cursor });
-        this.flash.clear();
+        if (this.flash.at === said) this.flash.clear();
         cx.stop_propagation();
         cx.notify();
       })
@@ -694,6 +815,11 @@ export default class GitDiff extends View {
         loading: this.loads.shown(),
         onClose: this.place.closeButton ? () => this.closePane() : null,
         rich: rich ? { preview, compact: this.width < 420, onPick: (on, cx) => { this.togglePreview(cx, on); cx.notify(); } } : null,
+        toggles: [
+          { id: "gitview-side", icon: "columns", on: this.sbs(), tip: this.side && !this.sbs() ? `Side by side is on, but the pane is under ${MIN_WIDTH} px: inline (|)` : "Side by side (|)", onPress: (cx) => { this.toggleSide(cx); cx.notify(); } },
+          { id: "gitview-ws", icon: "whitespace", on: this.ws, tip: this.ws ? "Whitespace changes are hidden: show them (w)" : "Hide whitespace changes (w)", onPress: (cx) => { this.toggleWs(cx); cx.notify(); } },
+        ],
+        tags: this.ws && this.width >= 420 ? ["−whitespace"] : [],
       }))
       .child(body)
       .child(footer(t, {

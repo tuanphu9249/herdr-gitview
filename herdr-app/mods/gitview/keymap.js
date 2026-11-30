@@ -13,6 +13,10 @@
 
 import { closeOverlay, openOverlay, setShared, shared } from "herdr";
 
+// What a run returns to leave its key to the app (as if the table had no
+// entry for it): a key that only applies sometimes (esc: clear the filter).
+export const PASS = Symbol("pass");
+
 // The run for key `k` in the first table that has it, or null.
 export function actionFor(tables, k) {
   for (const table of tables) for (const entry of table) if (entry.on[k]) return entry.on[k];

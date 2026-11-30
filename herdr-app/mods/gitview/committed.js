@@ -22,8 +22,13 @@ export const filesArgs = (status, range, on) => ["commit-files", "--repo", statu
 // The status the list shows: the branch status's repo, branch, HEAD and base,
 // with one section of the files (none when there are none: the list says why).
 // Each file's `rev` is HEAD's sha: a new HEAD shows the file again in the pane.
+// Its `stamp` (what a viewed mark goes by, viewed.js) is the branch status's
+// `rev` of the file (the merge-base and the working tree's content), so a
+// commit that leaves the file alone doesn't take its mark; HEAD's sha when the
+// branch status doesn't list it.
 export function committedStatus(status, files) {
   const head = status.head ?? null;
-  const rows = (files ?? []).map((f) => ({ ...f, rev: head }));
+  const revs = new Map((status.sections ?? []).flatMap((s) => s.files.map((f) => [f.path, f.rev])));
+  const rows = (files ?? []).map((f) => ({ ...f, rev: head, stamp: revs.get(f.path) ?? head }));
   return { ...status, scope: "committed", sections: rows.length ? [{ ...SECTION, cached: false, files: rows }] : [] };
 }

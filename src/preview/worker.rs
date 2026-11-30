@@ -395,6 +395,7 @@ pub fn build_doc(
     old: &str,
     new: &str,
     rows: usize,
+    ignore_space: bool,
 ) -> render::DiffDoc {
     let hl = crate::preview::highlight::Highlighter::new(cfg.theme);
     render::build_within(
@@ -406,6 +407,7 @@ pub fn build_doc(
         cfg.context_lines,
         cfg.tab_width,
         rows,
+        ignore_space,
     )
 }
 

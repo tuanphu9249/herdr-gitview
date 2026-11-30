@@ -50,6 +50,12 @@
 // - "gitview.bases": {"<machine or ''>:<repo root>": {ref, label}}: the base the
 //   person picked for the Branch view of that repo (bases.js); absent: the
 //   engine's own. The 50 repos written last.
+// - "gitview.viewed": [[key, stamp]]: the files marked viewed (viewed.js), the
+//   newest last, the 2000 newest kept; "gitview.viewedSeq": a number that moves
+//   with every write (a copy reads the list only when it moved);
+//   "gitview.hideViewed": the list hides the viewed files.
+// - "gitview.diffSide": the diff pane shows side by side; "gitview.diffWs": it
+//   hides whitespace changes (the engine's `--ignore-all-space`).
 // - "gitview.own": {<space>: <tab>}: the space's gitview tab (cmd-g).
 // - "gitview.origins": {<space>: <tab>}: where cmd-g was pressed (it goes
 //   back there).
@@ -155,6 +161,26 @@ export function setBasePick(on, root, pick) {
   if (pick) all[key] = { ref: pick.ref, label: pick.label };
   setShared("gitview.bases", Object.fromEntries(Object.entries(all).slice(-50)));
 }
+
+// ---- viewed marks and the diff pane's toggles --------------------------------------
+
+export const viewedMarks = () => shared("gitview.viewed") ?? [];
+export const viewedSeq = () => shared("gitview.viewedSeq") ?? 0;
+
+// The list written back (the caller applied viewed.js withMarks to a fresh read).
+export function setViewedMarks(entries) {
+  setShared("gitview.viewed", entries);
+  setShared("gitview.viewedSeq", viewedSeq() + 1);
+}
+
+export const hideViewed = () => Boolean(shared("gitview.hideViewed"));
+export const setHideViewed = (on) => setShared("gitview.hideViewed", Boolean(on));
+
+export const diffSide = () => Boolean(shared("gitview.diffSide"));
+export const setDiffSide = (on) => setShared("gitview.diffSide", Boolean(on));
+
+export const diffWs = () => Boolean(shared("gitview.diffWs"));
+export const setDiffWs = (on) => setShared("gitview.diffWs", Boolean(on));
 
 export function origins() {
   return shared("gitview.origins") ?? {};

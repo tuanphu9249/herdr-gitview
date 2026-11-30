@@ -40,16 +40,22 @@ of it out and brings back the stock Changes panel.
   `N notes` pill, a bordered `N files` pill with the `+A −D` totals, a
   spinner place that never moves anything, and from 340px wide tree/flat
   and history buttons.
-- **The list**: section headers (Merge conflicts, Staged, Changes) with a
-  count chip; 28px file rows with the status letter (M `blocked`, A/U
+- **The list**: section headers (Merge conflicts, Staged, Changes; in the
+  Since view Committed, Staged, Changes, Untracked) with a count chip; 28px file rows with the status letter (M `blocked`, A/U
   `ansi2`, D `ansi1`, R `ansi4`), the folder in `dim`, the name, `+adds`
   `ansi2` and `−dels` `ansi1`. Hover `hover`, selected `selected`. On the
   hovered or selected row the counts give way to `+`, `−` and `↺` buttons; a
-  hovered section header shows them for all its files. Tree mode adds folder
+  hovered section header shows them for all its files. A check at each file
+  row's right end is the viewed mark: filled on a viewed file (its row is
+  dimmed), empty on the hovered or selected row. Tree mode adds folder
   rows (chevron, folder icon, file count), a folder holding one folder folded
   into it.
-- **The commit row** (uncommitted view): a message box that grows to 8 lines
-  and a button: "Commit staged", or "Commit all" with nothing staged.
+- **The bar under the header**: "3 of 12 viewed", the filter (a search
+  button; its one-line field once `/` opened it) and the switch that hides
+  the viewed files.
+- **The commit row** (Since and Uncommitted views): a message box that grows
+  to 8 lines and a button: "Commit staged", or "Commit all" with nothing
+  staged.
 - **The footer**: the view's most useful keys as keycaps (`[s] stage [u]
   unstage [⏎] nvim …`) and a `?` keycap for the keys card; a message replaces
   them for 5s. The commit row and the footer stay at the panel's bottom,
@@ -62,7 +68,10 @@ of it out and brings back the stock Changes panel.
   `uncommitted`, `vs <base>` or `commit <sha>`, ×) and the diff in the
   terminal font: line numbers, syntax colors, inserts and deletes tinted
   `ansi2`/`ansi1` at 15% with changed words at 36%, unchanged runs folded
-  (`▸ ⋯ N unchanged lines`). The cursor line is a faint full-width band
+  (`▸ ⋯ N unchanged lines`). Two buttons in the header switch the layout:
+  side by side (the old file in the left column, the new in the right, a fold
+  across both; a pane under 900 px stays inline) and whitespace changes left
+  out (`−whitespace` shows while it is on). The cursor line is a faint full-width band
   with a 2px bar; colors too dim on a tint are lifted to 3.5 contrast.
   Notes show as cards under their lines. A diff longer than 5,000 lines
   ends with "diff cut at 5,000 lines".
@@ -86,16 +95,23 @@ of it out and brings back the stock Changes panel.
   there: the pane never blanks.
 - **List keys**: `s` stage, `u` unstage, `x` discard (asks first) the row,
   folder or section; `enter` opens the file in the editor (on a folder:
-  folds it); `h`/`←` and `→` fold and unfold; `t` flat or tree; `w`
-  uncommitted or vs base; `l` history; `n` notes; `p` send notes; `c` the
+  folds it); `h`/`←` and `→` fold and unfold; `t` flat or tree; `w` the next
+  view (Since, Uncommitted, Branch, Committed); `e` marks the file viewed or
+  not; `E` hides or shows the viewed files; `/` filters the files by path
+  (every word, any order, any case; `enter` keeps the filter, `esc` clears
+  it); `l` history; `n` notes; `p` send notes; `c` the
   commit message (enter commits, shift-enter a new line, esc leaves it);
   `g`/`G` first and last; `r` refresh; `?` all keys. Chords with cmd, ctrl
   or alt are left to the app.
 - **Diff pane keys**: `j`/`k`, page keys, `g`/`G`, the wheel and clicks move
   the cursor; `v` or a drag selects; `a` writes a note on the selection
   (staged or unstaged diffs only); `s`/`u`/`x` act on the shown file; `J`/`K`
-  the next or previous file (the list follows); `m` Diff or Preview; `enter`
-  the editor at the cursor's line; `esc` clears the selection.
+  the next or previous file (the list follows); `m` Diff or Preview; `|`
+  inline or side by side; `w` hides or shows whitespace changes; `enter` the
+  editor at the cursor's line; `esc` clears the selection. Side by side the
+  cursor steps over rows (a removed line and the added one beside it are one
+  row), a note is about the new side's lines and sits under the row, full
+  width.
 - **Enter → the editor**, which takes the diff pane's place (as v1's diff
   pane became nvim):
   - the editor: herdr-nvim's nvim when it's installed; else an nvim already
@@ -112,6 +128,18 @@ of it out and brings back the stock Changes panel.
     unsaved changes — stays open" when not; an editor gitview can't ask
     (vim) stays, and its diff comes when it quits;
   - in cmd-g's tab the diff stays, and the editor opens beside it.
+- **Views** (`views.js`): Since `<base>` (the default when the branch has a
+  base other than itself; else Uncommitted), Uncommitted, Branch, Committed.
+  Since is three calls composed in JS (`since.js`): the branch status (the
+  base, HEAD, the totals of the merge-base to the working tree), `commit-files
+  "<merge-base>..<HEAD>"` and the working tree's status, whose untracked files
+  are a section of their own. Its sections are Committed (read only), Staged,
+  Changes and Untracked; the engine's `changes` section is both of the last
+  two (`engineSection`).
+- **Viewed marks** (`viewed.js`): a mark is `[repo, machine, branch, base,
+  section, path]` plus the file's stamp (`rev`; a Committed row's is the
+  branch status's `rev` of the file, since its own `rev` is HEAD's sha). A new
+  stamp is no mark. The 2,000 newest are kept in shared state.
 - **Discard** asks first. From Changes it keeps a partly staged file's staged
   part.
 - **Commit** commits what's staged, else everything (`git add -A`); with
@@ -162,9 +190,13 @@ of it out and brings back the stock Changes panel.
   `gitview.handoff` (the file handed to herdr-nvim), `gitview.editors` (the
   editors gitview started), `gitview.discards` (pending discards by token),
   `gitview.changed` (a repo changed). Per-tab keys drop tabs that are gone.
+  Settings kept for the next copy: `gitview.viewed` (the marks, with
+  `gitview.viewedSeq`: a copy reads the list when it moved), `gitview.hideViewed`,
+  `gitview.diffSide` (side by side) and `gitview.diffWs` (whitespace hidden).
 - **The binary** `mods/gitview/bin/herdr-gitview`, paths in
   `mods/gitview/config.json`:
   `json status|diff|file|stage|unstage|discard|commit|log|commit-files|notes|nvim|editor|send|sidebar`
+  (`diff --ignore-all-space` leaves out whitespace-only changes, as `git diff -w`)
   and `app-setup install|uninstall`. Every repo op takes `--on <machine>`
   (git runs there through `hc exec --on`) and `--root`. The contract is the
   module doc of `src/appjson.rs`.
@@ -219,6 +251,10 @@ of it out and brings back the stock Changes panel.
 - The Changes button shows the shown space's changes; a click opens one diff
   pane beside the panel, and j/k, clicks and J/K reuse it, each move showing
   its diff.
+- The Since view lists Committed, Staged, Changes and Untracked; each row
+  opens its own comparison; `e` marks viewed and a changed file loses its
+  mark; `/` narrows the list; `|` and `w` change the diff's layout and
+  whitespace.
 - `s`/`u`/`x` and the buttons change exactly what git says; discard asks
   first; the commit row commits the staged files, or everything with none
   staged, and refuses with conflicts.

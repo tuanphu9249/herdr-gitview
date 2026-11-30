@@ -7,7 +7,7 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Input, Popover } from "gpui-base";
 import { icon, pill } from "./chrome.js";
-import { VIEWS } from "./views.js";
+import { VIEWS, menuTitle } from "./views.js";
 import { filterOptions, isCurrent } from "./bases.js";
 
 const MONO = "JetBrains Mono";
@@ -60,19 +60,20 @@ function item(t, id, { on, onClick }) {
 
 const check = (t, on) => div().w(12).flex_none().text_color(t.accent).child(on ? "✓" : "");
 
-// The view switch: the current view's title; its menu lists every view.
+// The view switch: the current view's title ("Since", its base is the picker
+// beside it); its menu lists every view ("Since main").
 function viewSwitch(v, t) {
   const open = v.menu === "view";
   const items = VIEWS.map((def) =>
     item(t, `gitview-view-${def.id}`, { on: def.id === v.viewId, onClick: (cx) => v.pickView(def.id, cx) })
       .child(check(t, def.id === v.viewId))
-      .child(div().flex_1().text_color(t.foreground).child(def.title)),
+      .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(menuTitle(def, v.baseLabel()))),
   );
   return div().flex_none().child(Popover.new("gitview-view-menu")
     .open(open)
     .on_open_change((now, cx) => v.setMenu(now ? "view" : null, cx))
     .trigger(trigger(t, "gitview-view", v.viewDef().title, { tip: "View (w)", open }))
-    .content(panel(t, 170).p(4).gap(1).children(items)));
+    .content(panel(t, 200).p(4).gap(1).children(items)));
 }
 
 function baseRow(t, o, i, v, pick) {
