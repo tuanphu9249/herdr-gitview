@@ -39,6 +39,7 @@ const GPUI = `
 const el = () => new Proxy({}, { get: (t, k) => (k === "when" ? (c, f) => (c ? f(el()) : el()) : () => el()) });
 const factory = () => el();
 export const div = factory, svg = factory, image = factory, h_flex = factory, v_flex = factory;
+export const PathBuilder = { fill: factory, stroke: factory }, Background = { solid: factory };
 export const Input = { new: factory }, Textarea = { new: factory }, TextView = { new: factory };
 export const InputState = { new: factory }, TextareaState = { new: factory };
 export const Popover = { new: factory }, ScrollHandle = { new: factory };

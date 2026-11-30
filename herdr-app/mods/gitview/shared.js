@@ -12,8 +12,9 @@
 //   `focus` (the pane takes the keyboard); `{empty: true, seq, showing}`
 //   when there's nothing to show.
 // - "gitview.ask": {<tab>: {seq, op, view, at}}: the diff pane asks the
-//   tab's list to stage, unstage or discard its file (`op`), or to show the
-//   next or previous one ("next", "prev": J/K). The answer removes it, and
+//   tab's list to stage, unstage or discard its file (`op`), to show the
+//   next or previous one ("next", "prev": J/K), or to open a commit's files
+//   ("commit": the Blame's enter; `commit`: {sha, short, subject}). The answer removes it, and
 //   one older than 10 s is ignored: shared state outlives the app, and a
 //   new list copy must never do an old ask again (a discard).
 // - "gitview.answer": {<tab>: {seq, msg}}: the list did the ask `seq` (and
@@ -55,7 +56,8 @@
 //   with every write (a copy reads the list only when it moved);
 //   "gitview.hideViewed": the list hides the viewed files.
 // - "gitview.diffSide": the diff pane shows side by side; "gitview.diffWs": it
-//   hides whitespace changes (the engine's `--ignore-all-space`).
+//   hides whitespace changes (the engine's `--ignore-all-space`);
+//   "gitview.blame": it shows Blame, not Diff or Preview, for the files it can.
 // - "gitview.own": {<space>: <tab>}: the space's gitview tab (cmd-g).
 // - "gitview.origins": {<space>: <tab>}: where cmd-g was pressed (it goes
 //   back there).
@@ -106,11 +108,11 @@ export function askIn(tab) {
 }
 
 // Returns the ask's seq (after the last ask and the last answer: an answer
-// removes its ask).
-export function ask(tab, op, view) {
+// removes its ask). `extra`: more the op needs (the "commit" op's `commit`).
+export function ask(tab, op, view, extra = {}) {
   const all = onlyLive(shared("gitview.ask"), liveTabs());
   const seq = Math.max(all[tab]?.seq ?? 0, answerIn(tab)?.seq ?? 0) + 1;
-  setShared("gitview.ask", { ...all, [tab]: { seq, op, view, at: Date.now() } });
+  setShared("gitview.ask", { ...all, [tab]: { ...extra, seq, op, view, at: Date.now() } });
   tracer().line("state", { ask: op, seq, path: view?.path ?? null });
   return seq;
 }
@@ -181,6 +183,9 @@ export const setDiffSide = (on) => setShared("gitview.diffSide", Boolean(on));
 
 export const diffWs = () => Boolean(shared("gitview.diffWs"));
 export const setDiffWs = (on) => setShared("gitview.diffWs", Boolean(on));
+
+export const blameOn = () => Boolean(shared("gitview.blame"));
+export const setBlameOn = (on) => setShared("gitview.blame", Boolean(on));
 
 export function origins() {
   return shared("gitview.origins") ?? {};

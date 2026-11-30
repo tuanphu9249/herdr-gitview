@@ -307,7 +307,7 @@ impl Palette {
 /// a cell grid and never interprets tabs, so we expand them before highlight
 /// and diff. Returns the input borrowed unchanged when it contains no tab, so
 /// the common (tab-free) case allocates nothing.
-fn expand_tabs(s: &str, width: usize) -> Cow<'_, str> {
+pub(crate) fn expand_tabs(s: &str, width: usize) -> Cow<'_, str> {
     if !s.contains('\t') {
         return Cow::Borrowed(s);
     }

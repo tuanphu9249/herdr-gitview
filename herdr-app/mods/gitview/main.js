@@ -30,7 +30,8 @@ import { closeEditorOf, editorIn, editorState, liveEditor, quitEditor, setEditor
 import { FileList } from "./filelist.js";
 import { marksMap, withMarks } from "./viewed.js";
 import { hasBase, sinceStatus } from "./since.js";
-import { History } from "./history.js";
+import { History, openCommit } from "./history.js";
+import { LANE_W } from "./graphview.js";
 import { knowEditor, openNvim } from "./nvim.js";
 import { Scroller } from "./scroller.js";
 import { footer } from "./chrome.js";
@@ -111,6 +112,9 @@ export default class GitList extends View {
     this.work = null; // FileList: the changed files
     this.commitFiles = null; // FileList: a commit's files (history)
     this.history = new History(false);
+    this.logAll = false; // the history shows every branch (`a`), kept for the next time
+    this.fileLog = null; // FileLog: one file's history (filelog.js)
+    this.commitFrom = null; // the view a commit's files go back to (history.js openCommit)
     this.noteSel = 0;
     this.seen = { asks: {} };
     this.roots = new Map(); // "<machine>:<folder>" → its repo's root
@@ -294,6 +298,12 @@ export default class GitList extends View {
       const row = list.stepFile(v, a.op === "next" ? 1 : -1);
       if (row) this.select(row, cx, { open: false });
       return answer(tab, a.seq, row ? null : a.op === "next" ? "last file" : "first file");
+    }
+    // The pane's Blame: open the commit of a line, as History does.
+    if (a.op === "commit") {
+      const from = ["files", "log", "filelog"].includes(this.mode) ? this.mode : this.commitFrom ?? "files";
+      openCommit(this, a.commit, cx, from);
+      return answer(tab, a.seq);
     }
     if (!["stage", "unstage", "discard"].includes(a.op) || !v || v.commit) return answer(tab, a.seq);
     this.act([a.op, "--section", engineSection(v.section), "--", v.path], { root: v.root, on: v.on }, cx, { tab, seq: a.seq });
@@ -808,6 +818,18 @@ export default class GitList extends View {
     if (open && cx && this.place.opensDiffPane) this.ensurePane(tab, cx, { focusPane });
   }
 
+  // A view that is not a row of the list (a commit of a file's history): shown
+  // as `show` shows a row, and the editor Enter opened makes way as when the
+  // person browses to another file.
+  showView(next, cx, { open = true } = {}) {
+    const tab = this.tab();
+    if (!tab) return;
+    if (!this.leaveEditor(next, cx)) open = false;
+    const was = liveView(viewIn(tab));
+    if (!(was && sameShown(was, next))) this.writeView(tab, { ...next, focus: false });
+    if (open && this.place.opensDiffPane) this.ensurePane(tab, cx);
+  }
+
   // The one writer of the pane's view (S1), traced: the pane's follow is
   // checked from these lines and the pane's diff execs.
   writeView(tab, view) {
@@ -874,6 +896,12 @@ export default class GitList extends View {
   openDiff(cx) {
     const row = this.list()?.row();
     if (row?.kind === "file") this.select(row, cx);
+  }
+
+  // The lanes the history's graph draws: what the place allows (the panel's
+  // narrow column, the tab's wider one), and no more than a part of the width.
+  graphCap() {
+    return Math.max(2, Math.min(this.place.graphLanes, Math.floor((this.width || 300) * 0.4 / LANE_W)));
   }
 
   // Keep list item i in view (the list starts with 6 px of padding).
@@ -1342,6 +1370,7 @@ export default class GitList extends View {
     const list = this.list();
     const body = this.mode === "log"
       ? (this.history.commits.length ? "content" : this.history.loading ? (this.loads.shown() ? "loading-text" : "blank") : "empty-state")
+      : this.mode === "filelog" ? (this.fileLog?.commits.length ? "content" : this.fileLog?.loading ? (this.loads.shown() ? "loading-text" : "blank") : "empty-state")
       : this.mode === "notes" ? (this.notes().length ? "content" : "empty-state")
       : list?.rows.length ? "content" : list ? "empty-state" : this.loads.busy() ? "loading-text" : "empty-state";
     return {

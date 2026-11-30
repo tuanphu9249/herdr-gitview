@@ -29,7 +29,11 @@
 //! - branch scope or history before the first commit failing with git's
 //!   raw message (`Not a valid object name HEAD`), not saying why;
 //! - diff rows without their markers, numbers or tint roles; history, a
-//!   commit's files or a commit's own diff (the root commit's too) wrong.
+//!   commit's files or a commit's own diff (the root commit's too) wrong;
+//! - history without its parents, its refs told apart, its pages (`--skip`,
+//!   `more`), all branches or one file's renames followed; a blame that
+//!   names the wrong commit for a line, calls a line committed that is not,
+//!   loses a rename, or takes a binary or a huge file.
 
 mod common;
 
@@ -337,10 +341,20 @@ fn diff_to_head_shows_the_branchs_commits_and_leaves_the_working_tree_out() {
         "--path", "new.txt", "--orig", "old.txt", "--kind", "renamed", "--to", "head",
     ]);
     let m = marks(&moved);
-    assert!(m.contains(&"-f".to_string()) && m.contains(&"+F".to_string()), "{m:?}");
+    assert!(
+        m.contains(&"-f".to_string()) && m.contains(&"+F".to_string()),
+        "{m:?}"
+    );
     // A file only the working tree changed: nothing to show.
     write(d, "committed-clean.txt", "x\n"); // untracked, not in HEAD
-    let none = diff(&["--path", "committed-clean.txt", "--kind", "added", "--to", "head"]);
+    let none = diff(&[
+        "--path",
+        "committed-clean.txt",
+        "--kind",
+        "added",
+        "--to",
+        "head",
+    ]);
     assert_eq!(none["empty"], true);
 
     // The file list for the same range: commit-files on `<mb>..HEAD`.
@@ -354,7 +368,12 @@ fn diff_to_head_shows_the_branchs_commits_and_leaves_the_working_tree_out() {
         .collect();
     assert_eq!(
         got,
-        [("added.txt", "A"), ("base.txt", "M"), ("gone.txt", "D"), ("new.txt", "R")]
+        [
+            ("added.txt", "A"),
+            ("base.txt", "M"),
+            ("gone.txt", "D"),
+            ("new.txt", "R")
+        ]
     );
 
     // `--head <sha>`: the HEAD the list was built from, after HEAD moved on.
@@ -363,20 +382,69 @@ fn diff_to_head_shows_the_branchs_commits_and_leaves_the_working_tree_out() {
     common::git(d, &["commit", "-q", "-a", "-m", "three"]);
     let moved_on = diff(&["--path", "base.txt", "--kind", "modified", "--to", "head"]);
     assert_eq!(marks(&moved_on), [" one", "-two", "+2", "+3"]);
-    let pinned = diff(&["--path", "base.txt", "--kind", "modified", "--to", "head", "--head", &listed]);
+    let pinned = diff(&[
+        "--path", "base.txt", "--kind", "modified", "--to", "head", "--head", &listed,
+    ]);
     assert_eq!(marks(&pinned), [" one", "-two", "+2"]);
     // Only a full hex sha, only with `--to head`.
-    for bad in ["HEAD", "abc123", "--force", &format!("{listed}^"), &"g".repeat(40)] {
-        let err = gv_err(d, &["diff", "--path", "base.txt", "--merge-base", &mb, "--base", "main", "--to", "head", "--head", bad]);
+    for bad in [
+        "HEAD",
+        "abc123",
+        "--force",
+        &format!("{listed}^"),
+        &"g".repeat(40),
+    ] {
+        let err = gv_err(
+            d,
+            &[
+                "diff",
+                "--path",
+                "base.txt",
+                "--merge-base",
+                &mb,
+                "--base",
+                "main",
+                "--to",
+                "head",
+                "--head",
+                bad,
+            ],
+        );
         assert!(err.contains("not a full commit sha"), "{bad}: {err}");
     }
-    let err = gv_err(d, &["diff", "--path", "base.txt", "--merge-base", &mb, "--base", "main", "--head", &listed]);
+    let err = gv_err(
+        d,
+        &[
+            "diff",
+            "--path",
+            "base.txt",
+            "--merge-base",
+            &mb,
+            "--base",
+            "main",
+            "--head",
+            &listed,
+        ],
+    );
     assert!(err.contains("--head needs --to head"), "{err}");
 
     // Needs the pair, and knows only `head`.
     let err = gv_err(d, &["diff", "--path", "base.txt", "--to", "head"]);
     assert!(err.contains("--to head needs"), "{err}");
-    let err = gv_err(d, &["diff", "--path", "base.txt", "--merge-base", &mb, "--base", "main", "--to", "tip"]);
+    let err = gv_err(
+        d,
+        &[
+            "diff",
+            "--path",
+            "base.txt",
+            "--merge-base",
+            &mb,
+            "--base",
+            "main",
+            "--to",
+            "tip",
+        ],
+    );
     assert!(err.contains("only `head`"), "{err}");
 }
 
@@ -597,7 +665,12 @@ fn status_carries_only_what_the_mods_read_and_takes_a_base_from_the_caller() {
         .keys()
         .map(String::as_str)
         .collect();
-    assert_eq!(keys, ["sha", "short", "subject", "author", "when", "refs"]);
+    assert_eq!(
+        keys,
+        [
+            "sha", "short", "subject", "author", "when", "refs", "parents", "decor"
+        ]
+    );
 }
 
 #[test]
@@ -813,4 +886,505 @@ fn branch_scope_and_history_before_the_first_commit_say_so() {
     common::git(d, &["checkout", "-q", "main"]);
     let err = gv_err(d, &["log", "--merge-base", "nosuchrev"]);
     assert!(err.contains("nosuchrev"), "{err}");
+}
+
+// ---- history for the graph and for one file ------------------------------------------
+
+fn shas(v: &Value) -> Vec<String> {
+    v["commits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["sha"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn subjects(v: &Value) -> Vec<&str> {
+    v["commits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["subject"].as_str().unwrap())
+        .collect()
+}
+
+/// main: base ← side ← merge (side branch `feat`, remote ref `origin/main`,
+/// tag `v1`); `other` is a branch HEAD doesn't reach.
+fn merged(name: &str) -> common::TempRepo {
+    let repo = fixture(name);
+    let d = &repo.dir;
+    common::git(d, &["checkout", "-q", "-b", "feat"]);
+    write(d, "feat.txt", "f\n");
+    common::git(d, &["add", "."]);
+    common::git(d, &["commit", "-q", "-m", "on feat"]);
+    common::git(d, &["checkout", "-q", "main"]);
+    write(d, "main.txt", "m\n");
+    common::git(d, &["add", "."]);
+    common::git(d, &["commit", "-q", "-m", "on main"]);
+    common::git(d, &["merge", "-q", "--no-ff", "feat", "-m", "merge feat"]);
+    common::git(d, &["tag", "v1"]);
+    common::git(d, &["checkout", "-q", "-b", "other", "main~1"]);
+    write(d, "other.txt", "o\n");
+    common::git(d, &["add", "."]);
+    common::git(d, &["commit", "-q", "-m", "only on other"]);
+    common::git(d, &["checkout", "-q", "main"]);
+    common::git(d, &["update-ref", "refs/remotes/origin/main", "main~1"]);
+    repo
+}
+
+#[test]
+fn log_gives_each_commit_its_parents_and_its_refs_told_apart() {
+    let repo = merged("json-log-graph");
+    let log = gv(&repo.dir, &["log"]);
+    // Parents after their children; HEAD's history only.
+    assert_eq!(subjects(&log), ["merge feat", "on main", "on feat", "base"]);
+    let commits = log["commits"].as_array().unwrap();
+    let all = shas(&log);
+    let parents = |i: usize| -> Vec<&str> {
+        commits[i]["parents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p.as_str().unwrap())
+            .collect()
+    };
+    // A merge: the first parent is the branch it was made on.
+    assert_eq!(parents(0), [all[1].as_str(), all[2].as_str()]);
+    assert_eq!(parents(1), [all[3].as_str()]);
+    assert!(parents(3).is_empty(), "a root commit has no parents");
+
+    assert_eq!(
+        commits[0]["decor"],
+        serde_json::json!([
+            {"kind": "branch", "name": "main", "current": true},
+            {"kind": "tag", "name": "v1"}
+        ])
+    );
+    assert_eq!(
+        commits[0]["refs"],
+        serde_json::json!(["HEAD -> main", "tag: v1"])
+    );
+    assert_eq!(
+        commits[1]["decor"],
+        serde_json::json!([{"kind": "remote", "name": "origin/main"}])
+    );
+    assert_eq!(commits[1]["refs"], serde_json::json!(["origin/main"]));
+    assert_eq!(
+        commits[2]["decor"],
+        serde_json::json!([{"kind": "branch", "name": "feat"}])
+    );
+    // A detached HEAD is a pill of its own.
+    common::git(&repo.dir, &["checkout", "-q", "--detach"]);
+    let detached = gv(&repo.dir, &["log", "--limit", "1"]);
+    assert_eq!(
+        detached["commits"][0]["decor"][0],
+        serde_json::json!({"kind": "head", "name": "HEAD"})
+    );
+}
+
+#[test]
+fn log_all_lists_every_branch_in_date_order_with_children_before_parents() {
+    let repo = merged("json-log-all");
+    let mine = gv(&repo.dir, &["log"]);
+    assert!(!subjects(&mine).contains(&"only on other"));
+    let log = gv(&repo.dir, &["log", "--all"]);
+    let all = subjects(&log);
+    assert_eq!(all.len(), 5, "{all:?}");
+    assert!(all.contains(&"only on other"));
+    // No commit before one of its children, whatever the clocks say.
+    let order = shas(&log);
+    for c in log["commits"].as_array().unwrap() {
+        let at = order
+            .iter()
+            .position(|s| s == c["sha"].as_str().unwrap())
+            .unwrap();
+        for p in c["parents"].as_array().unwrap() {
+            let parent = order.iter().position(|s| s == p.as_str().unwrap()).unwrap();
+            assert!(parent > at, "{} listed before its child", p);
+        }
+    }
+    // The branch only filter keeps working with it: what the base's
+    // merge-base doesn't reach.
+    let base = shas(&gv(&repo.dir, &["log"])).pop().unwrap();
+    let beyond = gv(&repo.dir, &["log", "--all", "--merge-base", &base]);
+    assert_eq!(
+        beyond["commits"].as_array().unwrap().len(),
+        4,
+        "{:?}",
+        subjects(&beyond)
+    );
+    assert!(!subjects(&beyond).contains(&"base"));
+}
+
+#[test]
+fn log_pages_with_skip_and_says_whether_there_is_more() {
+    let repo = fixture("json-log-pages");
+    for i in 0..5 {
+        write(&repo.dir, "base.txt", &format!("{i}\n"));
+        common::git(&repo.dir, &["commit", "-q", "-am", &format!("c{i}")]);
+    }
+    let first = gv(&repo.dir, &["log", "--limit", "4"]);
+    assert_eq!(subjects(&first), ["c4", "c3", "c2", "c1"]);
+    assert_eq!(first["more"], true);
+    let rest = gv(&repo.dir, &["log", "--limit", "4", "--skip", "4"]);
+    assert_eq!(subjects(&rest), ["c0", "base"]);
+    assert_eq!(rest["more"], false);
+    // Exactly one page left: no more.
+    let exact = gv(&repo.dir, &["log", "--limit", "2", "--skip", "4"]);
+    assert_eq!(exact["more"], false);
+    // Nothing is taken as an option or a revision expression.
+    for bad in [
+        &["log", "--rev", "--output=x"][..],
+        &["log", "--merge-base", "main..HEAD"],
+    ] {
+        gv_err(&repo.dir, bad);
+    }
+    // Output stays bounded.
+    let big = gv(&repo.dir, &["log", "--limit", "999999"]);
+    assert!(big["commits"].as_array().unwrap().len() <= 1000);
+}
+
+#[test]
+fn log_of_a_file_follows_renames_and_names_the_file_in_each_commit() {
+    let repo = fixture("json-log-follow");
+    let d = &repo.dir;
+    write(d, "old.txt", "a\nb\nc\nd\ne\nf\n");
+    common::git(d, &["add", "."]);
+    common::git(d, &["commit", "-q", "-m", "add old"]);
+    write(d, "unrelated.txt", "x\n");
+    common::git(d, &["add", "."]);
+    common::git(d, &["commit", "-q", "-m", "unrelated"]);
+    common::git(d, &["mv", "old.txt", "new name.txt"]);
+    common::git(d, &["commit", "-q", "-m", "rename"]);
+    write(d, "new name.txt", "a\nb\nc\nd\ne\nf\ng\n");
+    common::git(d, &["commit", "-q", "-am", "edit"]);
+
+    let log = gv(d, &["log", "--path", "new name.txt"]);
+    assert_eq!(subjects(&log), ["edit", "rename", "add old"]);
+    let rows: Vec<(String, Value, String)> = log["commits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            (
+                c["path"].as_str().unwrap().to_string(),
+                c["orig"].clone(),
+                c["letter"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("new name.txt".to_string(), Value::Null, "M".to_string()),
+            (
+                "new name.txt".to_string(),
+                serde_json::json!("old.txt"),
+                "R".to_string()
+            ),
+            ("old.txt".to_string(), Value::Null, "A".to_string()),
+        ]
+    );
+    // What the diff pane asks for: the file as that commit named it.
+    let sha = log["commits"][1]["sha"].as_str().unwrap();
+    let diff = gv(
+        d,
+        &[
+            "diff",
+            "--path",
+            "new name.txt",
+            "--orig",
+            "old.txt",
+            "--kind",
+            "renamed",
+            "--commit",
+            sha,
+        ],
+    );
+    assert!(
+        diff["empty"] == true || marks(&diff).iter().all(|m| m.starts_with(' ')),
+        "{diff}"
+    );
+    let first = log["commits"][2]["sha"].as_str().unwrap();
+    let diff = gv(
+        d,
+        &[
+            "diff", "--path", "old.txt", "--kind", "added", "--commit", first,
+        ],
+    );
+    assert_eq!(marks(&diff).len(), 6);
+
+    // The path is taken literally: a glob names no file.
+    write(d, "star*.txt", "s\n");
+    common::git(d, &["add", "-f", "."]);
+    common::git(d, &["commit", "-q", "-m", "star"]);
+    assert_eq!(subjects(&gv(d, &["log", "--path", "star*.txt"])), ["star"]);
+    assert!(subjects(&gv(d, &["log", "--path", "st*.txt"])).is_empty());
+    // A path outside the repo is refused as the other ops refuse it.
+    gv_err(d, &["log", "--path", "../x"]);
+    // Pages of a file's history.
+    let page = gv(d, &["log", "--path", "new name.txt", "--limit", "2"]);
+    assert_eq!(subjects(&page), ["edit", "rename"]);
+    assert_eq!(page["more"], true);
+    let rest = gv(
+        d,
+        &[
+            "log",
+            "--path",
+            "new name.txt",
+            "--limit",
+            "2",
+            "--skip",
+            "2",
+        ],
+    );
+    assert_eq!(subjects(&rest), ["add old"]);
+    assert_eq!(rest["more"], false);
+}
+
+// ---- blame ---------------------------------------------------------------------------------
+
+/// `[subject of each line's commit]` of a blame reply; "(not committed)" for an
+/// uncommitted line.
+fn blamed(b: &Value) -> Vec<String> {
+    let commits = b["commits"].as_array().unwrap();
+    b["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| {
+            let c = &commits[l["c"].as_u64().unwrap() as usize];
+            if c["uncommitted"] == true {
+                "(not committed)".to_string()
+            } else {
+                c["subject"].as_str().unwrap().to_string()
+            }
+        })
+        .collect()
+}
+
+fn text_of(b: &Value) -> Vec<String> {
+    b["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| {
+            l["s"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s[0].as_str().unwrap())
+                .collect::<String>()
+        })
+        .collect()
+}
+
+#[test]
+fn blame_names_the_commit_of_each_line_and_marks_what_is_not_committed() {
+    let repo = fixture("json-blame");
+    let d = &repo.dir;
+    write(d, "f.rs", "fn one() {}\nfn two() {}\n");
+    common::git(d, &["add", "."]);
+    common::git(d, &["commit", "-q", "-m", "first"]);
+    write(d, "f.rs", "fn one() {}\nfn two() { 2 }\nfn three() {}\n");
+    common::git(d, &["commit", "-q", "-am", "second"]);
+    write(
+        d,
+        "f.rs",
+        "fn zero() {}\nfn one() {}\nfn two() { 2 }\nfn three() {}\nlet x = 4;\n",
+    );
+    common::git(d, &["commit", "-q", "-am", "third"]);
+    write(
+        d,
+        "f.rs",
+        "fn zero() {}\nfn one() {}\nfn two() { 2 }\nfn three() {}\nlet x = 4;\nlet y = 5;\n",
+    );
+
+    let b = gv(d, &["blame", "--path", "f.rs"]);
+    assert_eq!(
+        text_of(&b),
+        [
+            "fn zero() {}",
+            "fn one() {}",
+            "fn two() { 2 }",
+            "fn three() {}",
+            "let x = 4;",
+            "let y = 5;"
+        ]
+    );
+    assert_eq!(
+        blamed(&b),
+        [
+            "third",
+            "first",
+            "second",
+            "second",
+            "third",
+            "(not committed)"
+        ]
+    );
+    assert_eq!(b["rev"], Value::Null);
+    let commits = b["commits"].as_array().unwrap();
+    let first = commits.iter().find(|c| c["subject"] == "first").unwrap();
+    assert_eq!(first["author"], "t");
+    assert_eq!(first["short"].as_str().unwrap().len(), 7);
+    assert_eq!(first["file"], "f.rs");
+    assert_eq!(first["boundary"], false);
+    assert_eq!(first["uncommitted"], false);
+    assert!(first["time"].as_i64().unwrap() > 1_600_000_000);
+    // Syntax colours, as the diff has them: more than one run in a Rust line.
+    let runs = b["lines"][0]["s"].as_array().unwrap();
+    assert!(runs.len() > 1, "{runs:?}");
+    assert!(runs[0][1].as_str().unwrap().starts_with('#'));
+    assert_eq!(b["plain"], false);
+
+    // "Blame before this change": what the line's commit says it came from.
+    let third = commits.iter().find(|c| c["subject"] == "third").unwrap();
+    let prev = &third["previous"];
+    assert_eq!(prev["path"], "f.rs");
+    let before = gv(
+        d,
+        &[
+            "blame",
+            "--path",
+            "f.rs",
+            "--rev",
+            prev["sha"].as_str().unwrap(),
+        ],
+    );
+    assert_eq!(blamed(&before), ["first", "second", "second"]);
+    assert_eq!(before["rev"], prev["sha"]);
+    // A root commit's lines have nothing before them.
+    let root = gv(d, &["blame", "--path", "base.txt"]);
+    assert_eq!(root["commits"][0]["boundary"], true);
+    assert_eq!(root["commits"][0]["previous"], Value::Null);
+    // The file as of HEAD: no uncommitted line.
+    let head = gv(d, &["blame", "--path", "f.rs", "--rev", "HEAD"]);
+    assert!(!blamed(&head).contains(&"(not committed)".to_string()));
+    // The line the working tree added has HEAD as its "before".
+    let uncommitted = b["commits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["uncommitted"] == true)
+        .unwrap();
+    assert_eq!(uncommitted["previous"]["path"], "f.rs");
+    let at_head = gv(
+        d,
+        &[
+            "blame",
+            "--path",
+            "f.rs",
+            "--rev",
+            uncommitted["previous"]["sha"].as_str().unwrap(),
+        ],
+    );
+    assert_eq!(blamed(&at_head).len(), 5);
+}
+
+#[test]
+fn blame_follows_a_rename_and_a_new_file_is_all_not_committed() {
+    let repo = fixture("json-blame-rename");
+    let d = &repo.dir;
+    write(d, "old.txt", "a\nb\nc\nd\ne\nf\n");
+    common::git(d, &["add", "."]);
+    common::git(d, &["commit", "-q", "-m", "add old"]);
+    common::git(d, &["mv", "old.txt", "new.txt"]);
+    common::git(d, &["commit", "-q", "-m", "rename"]);
+    write(d, "new.txt", "a\nb\nc\nd\ne\nf\ng\n");
+    common::git(d, &["commit", "-q", "-am", "append"]);
+
+    let b = gv(d, &["blame", "--path", "new.txt"]);
+    // The lines from before the rename are the old file's commit's.
+    assert_eq!(
+        blamed(&b),
+        [
+            "add old", "add old", "add old", "add old", "add old", "add old", "append"
+        ]
+    );
+    let old = b["commits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["subject"] == "add old")
+        .unwrap();
+    assert_eq!(
+        old["file"], "old.txt",
+        "the name the file had in that commit"
+    );
+
+    // Not known to git yet: untracked, then added to the index.
+    write(d, "fresh.txt", "x\ny\n");
+    let fresh = gv(d, &["blame", "--path", "fresh.txt"]);
+    assert_eq!(blamed(&fresh), ["(not committed)", "(not committed)"]);
+    assert_eq!(fresh["commits"][0]["author"], "Not Committed Yet");
+    common::git(d, &["add", "fresh.txt"]);
+    assert_eq!(
+        blamed(&gv(d, &["blame", "--path", "fresh.txt"])),
+        ["(not committed)", "(not committed)"]
+    );
+    // An empty file has no lines.
+    write(d, "empty.txt", "");
+    assert!(
+        gv(d, &["blame", "--path", "empty.txt"])["lines"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn blame_refuses_a_binary_file_a_huge_one_and_a_path_that_is_not_there() {
+    let repo = fixture("json-blame-refuse");
+    let d = &repo.dir;
+    std::fs::write(d.join("bin.dat"), [0u8, 159, 146, 150, 1, 2, 3, 0]).unwrap();
+    // Not UTF-8, no NUL.
+    std::fs::write(d.join("latin.txt"), [b'a', 0xE9, b'\n']).unwrap();
+    // 20,001 short lines.
+    write(d, "long.txt", &"x\n".repeat(20_001));
+    write(d, "edge.txt", &"x\n".repeat(20_000));
+    // Over 2 MiB in few lines.
+    write(
+        d,
+        "wide.txt",
+        &format!("{}\n", "y".repeat(2 * 1024 * 1024 + 1)),
+    );
+    common::git(d, &["add", "."]);
+    common::git(d, &["commit", "-q", "-m", "many files"]);
+
+    let refused = |args: &[&str]| -> String {
+        let v = gv(d, args);
+        assert!(v.get("lines").is_none(), "{v}");
+        v["refused"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{v}"))
+            .to_string()
+    };
+    assert!(refused(&["blame", "--path", "bin.dat"]).contains("binary"));
+    assert!(refused(&["blame", "--path", "latin.txt"]).contains("binary"));
+    let long = refused(&["blame", "--path", "long.txt"]);
+    assert!(long.contains("20001") && long.contains("20000"), "{long}");
+    let wide = refused(&["blame", "--path", "wide.txt"]);
+    assert!(wide.contains("too big") && wide.contains("2 MB"), "{wide}");
+    assert!(refused(&["blame", "--path", "nothing.txt"]).contains("not in the working tree"));
+    assert!(refused(&["blame", "--path", "bin.dat", "--rev", "HEAD"]).contains("binary"));
+    assert!(refused(&["blame", "--path", "nothing.txt", "--rev", "HEAD"]).contains("not in HEAD"));
+    // Right at the limit it is blamed (plain text: too long to colour).
+    let edge = gv(d, &["blame", "--path", "edge.txt"]);
+    assert_eq!(edge["lines"].as_array().unwrap().len(), 20_000);
+    assert_eq!(edge["plain"], true);
+    assert_eq!(edge["commits"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn blame_takes_no_option_or_outside_path() {
+    let repo = fixture("json-blame-args");
+    let d = &repo.dir;
+    for rev in ["--output=/tmp/x", "-p", "main", "HEAD~1", "a..b", "HEAD^^"] {
+        let err = gv_err(d, &["blame", "--path", "base.txt", "--rev", rev]);
+        assert!(err.contains("--rev"), "{rev}: {err}");
+    }
+    gv_err(d, &["blame", "--path", "../base.txt"]);
+    gv_err(d, &["blame", "--path", "/etc/passwd"]);
+    gv_err(d, &["blame"]);
 }

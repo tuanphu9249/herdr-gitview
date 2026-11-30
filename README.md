@@ -42,6 +42,32 @@ line you're on. You never leave Herdr.
   for that file's diff again; with unsaved changes nvim stays.
 - **Commit history** - `l` opens the log; pick a commit to browse its files
   and diffs. `w` filters it to the commits your branch added.
+- **Commit graph** (this fork) - the History view draws lanes left of each
+  commit: its node, where a branch left and where it was merged, one colour
+  per lane (the theme's ANSI colours). Branches, tags and `HEAD` show as
+  pills; the branch you are on is in the accent colour, remote-tracking
+  branches are dimmer. `a` switches between this branch's history and all
+  branches (`--all`, in date order). `w` still limits it to what your branch
+  added. 500 commits load at a time; "Load more" (or `m`) adds the next 500.
+  The panel draws up to 6 lanes and marks the rest "+N"; gitview's own tab
+  draws up to 14.
+- **File history** (this fork) - `H` on a file row lists the commits that
+  touched that file, newest first, following renames (`git log --follow`), 200
+  at a time. The header names the file. Click a commit, or `enter` or `space`:
+  the diff pane shows the file's change in that commit, under the name the file
+  had there. `esc` or `q` goes back to the list where it was. It works in every
+  view, and in a commit's file list (then the history starts at that commit).
+- **Blame** (this fork) - `m` in the diff pane cycles Diff, Preview (for
+  markdown, images and SVGs) and Blame; the header switch shows all of them. Blame
+  shows the whole file with a gutter on the left: the commit's short sha, its
+  author and its age, once per run of lines of one commit, and a faint band behind
+  each run. Lines nobody committed say "not committed". The line under the cursor
+  has its commit in full under the lines (sha, author, date, subject). `enter` opens
+  that commit's files in the list, as History does. `b` blames the file as it was
+  before that line's commit ("blame before this change"); `esc` comes back. From
+  a commit in History, Blame shows that commit's version of the file. A file over
+  20,000 lines or 2 MiB, or a binary file, is refused with the reason. Plain git
+  only (`git blame --porcelain`); on a remote space it runs there.
 - **Knows what your branch was cut from** - branch scope diffs against the
   branch you actually branched off ([Branch scope](TUI.md#branch-scope)).
 - **Four views** (this fork) - the header's menu or `w` switches between
@@ -154,10 +180,18 @@ The footer shows the keys that work right now; `?` lists them all.
 | `/` | list | Filter the files (`enter` keeps it, `esc` clears it) |
 | `space` | list | Open the selected file's diff |
 | `l` / `n` | list | History / notes |
+| `H` | list, commit's files | History of the selected file (this fork) |
+| `a` | history | All branches, or this branch's history (this fork) |
+| `w` | history | Only what the branch added, or the whole history |
+| `m` | history, file history | Load the next page of commits (this fork) |
+| `enter` / `space` | file history | Show the file's diff in that commit (this fork) |
+| `esc` / `q` | file history | Back to the list |
 | `J` / `K` | diff | Next / previous file |
 | `v`, `a` | diff | Select lines, write a note |
 | `p` | list, diff | Send the notes to an agent |
-| `m` | diff | Diff or Preview |
+| `m` | diff | Diff, Preview or Blame (this fork) |
+| `b` | blame | Blame before the line's commit; `esc` goes back (this fork) |
+| `enter` | blame | Open the line's commit in the list (this fork) |
 | `\|` | diff | Inline or side by side |
 | `w` | diff | Hide whitespace changes, or show them |
 | `?` | list, diff | All keys |
@@ -176,7 +210,10 @@ these apply: `editor`, `base`, `context_lines`, `show_untracked` and
   nvim, gitview checks for unsaved changes and closes it for you. Other
   editors open the file too; you close them yourself.
 - **Notes attach to working-tree changes** - you can't annotate historical
-  commits.
+  commits, and Blame has no notes.
+- **Blame follows renames of the file, not moved lines** - it is
+  `git blame` without `-M` and `-C`. A file renamed in the index but not
+  committed yet shows all its lines as "not committed".
 - **herdr-nvim on remote spaces** - in a space on another machine, Enter
   starts a plain editor there instead.
 

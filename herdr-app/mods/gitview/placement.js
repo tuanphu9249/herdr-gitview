@@ -25,6 +25,7 @@ const PANEL = {
   opensDiffPane: true,
   closesForHerdrNvim: true,
   takesKeyboard: false,
+  graphLanes: 6, // the history's graph: its narrow column
   frame: (e, t, focused) => e.rounded(10).overflow_hidden().border_1().border_color(focused ? t.accent : t.border),
   cycle: () => new PanelCycle(),
   // The keyboard and the app's focus together, the one way the app has for
@@ -57,6 +58,7 @@ const tabList = (p) => ({
   opensDiffPane: false,
   closesForHerdrNvim: false,
   takesKeyboard: true,
+  graphLanes: 14, // the history's graph: the tab's wider column
   showsFirstFile: true, // its pane opens with it: the first file shows at once
   frame: (e) => e,
   cycle: () => null,

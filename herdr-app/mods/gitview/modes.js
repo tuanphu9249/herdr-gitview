@@ -5,12 +5,14 @@
 // mode?" everywhere; only the list's setMode() changes the mode, and it
 // runs the entry's `enter(v, cx, how)`.
 //   files: the changed files · commit: one commit's files (from history)
-//   log: the history · notes: the review notes
+//   log: the history (with its graph) · filelog: one file's history
+//   notes: the review notes
 
 import { div } from "gpui-kit";
 import { commitBox, filesHeader, subHeader } from "./chrome.js";
 import { renderRow, rowSize } from "./listview.js";
-import { COMMIT_ROW, commitRow, loadLog, logMove, openCommit, openLog, toggleLogFilter } from "./history.js";
+import { COMMIT_ROW, MORE_ROW, PAGE, commitRow, loadLog, logEnter, logMove, moreRow, openCommit, openLog, toggleLogAll, toggleLogFilter } from "./history.js";
+import { FILE_PAGE, fileLogMove, loadFileLog, openFileLog, pickCommit } from "./filelog.js";
 import { treeMode } from "./shared.js";
 import { PASS } from "./keymap.js";
 import { emptyText, toggleLabel } from "./views.js";
@@ -26,9 +28,14 @@ import { NOTE_ROW, deleteNote, jumpToNote, noteMove, noteRow } from "./notesview
 const down = (v, cx) => v.move(1, cx);
 const up = (v, cx) => v.move(-1, cx);
 const back = (to) => (v, cx) => v.setMode(to, cx);
+// From a commit's files: to where the commit was picked (the history, a file's
+// history, the changed files).
+const backFromCommit = (v, cx) => v.setMode(v.commitFrom ?? "log", cx);
 // s/u/x and the commit box: the views that act on the working tree
 // (views.js `actsOnWork`), not the ones against a base.
 const worktree = (v) => v.viewDef().actsOnWork;
+// The selected row is a file (`H`: its history).
+const onFile = (v) => v.list()?.row()?.kind === "file";
 // 6 px above and below the rows, like the stock panel.
 const padded = (sizes) => [6, ...sizes, 6];
 // Takes the growing space as the rows do, so the commit box and the footer
@@ -110,6 +117,7 @@ export const MODES = {
       { caps: ["x"], label: "discard", rank: 4, when: worktree, on: { x: (v, cx) => v.rowAction("discard", null, cx) } },
       { caps: ["c"], label: "commit", rank: 5, when: worktree, on: { c: (v) => worktree(v) && v.commitInput.focus() } },
       { caps: ["l"], label: "history", rank: 6, on: { l: (v, cx) => openLog(v, cx) } },
+      { caps: ["H"], label: "file history", rank: 6.2, when: onFile, on: { H: (v, cx) => openFileLog(v, cx) } },
       { caps: ["t"], label: "tree", rank: 7, on: { t: (v, cx) => v.toggleTree(cx) } },
       { caps: ["n"], label: "notes", rank: 8, on: { n: back("notes") } },
       { caps: ["/"], label: "filter the files", rank: 6.5, on: { "/": (v, cx) => v.openFilter(cx) } },
@@ -126,7 +134,12 @@ export const MODES = {
     list: (v) => v.commitFiles,
     // `list`: the commit's files; the first one shows.
     enter: (v, cx, { list } = {}) => {
-      if (!list) return;
+      // Back from the file's history: the list as it was, its file shown again.
+      if (!list) {
+        const row = v.commitFiles?.shownFile();
+        if (row) v.select(row, cx, { open: false, browse: false });
+        return;
+      }
       v.commitFiles = list;
       v.scroll.top = 0;
       const first = list.shownFile();
@@ -135,15 +148,16 @@ export const MODES = {
     header: (v, t) => {
       const c = v.commitFiles;
       const n = c?.files() ?? 0;
-      return subHeader(t, { title: c?.where.short ?? "", detail: c?.where.subject, ...c?.totals(), pill: `${n} file${n === 1 ? "" : "s"}`, onBack: (cx) => { v.setMode("log", cx); cx.notify(); } });
+      return subHeader(t, { title: c?.where.short ?? "", detail: c?.where.subject, ...c?.totals(), pill: `${n} file${n === 1 ? "" : "s"}`, onBack: (cx) => { v.setMode(v.commitFrom ?? "log", cx); cx.notify(); } });
     },
     body: (v, t, focused) => filesBody(v, t, focused, v.commitFiles),
     keys: [
       { caps: ["j", "k"], label: "move", on: { j: down, down, k: up, up } },
       { caps: ["enter"], label: enterLabel, rank: 1, on: { enter: (v, cx) => v.enter(cx), e: (v, cx) => v.enter(cx) } },
       { caps: ["space"], label: "diff", on: { space: (v, cx) => v.openDiff(cx) } },
+      { caps: ["H"], label: "file history", rank: 1.5, when: onFile, on: { H: (v, cx) => openFileLog(v, cx) } },
       { caps: ["t"], label: "tree", rank: 2, on: { t: (v, cx) => v.toggleTree(cx) } },
-      { caps: ["escape"], label: "back", rank: 3, on: { escape: back("log"), h: back("log"), left: back("log") } },
+      { caps: ["escape"], label: "back", rank: 3, on: { escape: backFromCommit, h: backFromCommit, left: backFromCommit } },
     ],
   },
   log: {
@@ -157,24 +171,83 @@ export const MODES = {
     header: (v, t) => subHeader(t, {
       title: "History",
       detail: v.history.filter ? `since ${v.pick()?.label ?? v.work?.where.base?.label ?? "the base"}` : v.work?.status.branch ?? "",
-      pill: v.history.filter ? "branch" : "all",
-      onPill: (cx) => { toggleLogFilter(v, cx); cx.notify(); },
+      // `a`: every branch or this one's; `w`: only what the branch added.
+      pills: [
+        { text: v.history.all ? "all branches" : "this branch", id: "gitview-log-all", accent: v.history.all, onPress: (cx) => { toggleLogAll(v, cx); cx.notify(); } },
+        { text: v.history.filter ? "branch only" : "whole history", id: "gitview-log-filter", onPress: (cx) => { toggleLogFilter(v, cx); cx.notify(); } },
+      ],
       loading: v.loads.shown(),
       onBack: (cx) => { v.setMode("files", cx); cx.notify(); },
     }),
     body: (v, t, focused) => {
-      const commits = v.history.commits;
+      const h = v.history;
+      const commits = h.commits;
       // "Loading history…" only once it takes a while (the spinner's 250 ms).
-      if (!commits.length) return empty(t, v.history.loading ? (v.loads.shown() ? "Loading history…" : "") : "No commits");
-      v.scroll.measure(padded(commits.map(() => COMMIT_ROW)));
-      const ctx = { t, selected: v.history.selected, focused, onClick: (i, cx) => { v.focusHere(cx); v.history.selected = i; openCommit(v, commits[i], cx); cx.notify(); } };
-      return v.scroll.view(t, (i) => (i === 0 || i > commits.length ? div().h(6) : commitRow(commits[i - 1], i - 1, ctx)));
+      if (!commits.length) return empty(t, h.loading ? (v.loads.shown() ? "Loading history…" : "") : "No commits");
+      const more = h.more;
+      v.scroll.measure(padded([...commits.map(() => COMMIT_ROW), ...(more ? [MORE_ROW] : [])]));
+      const g = h.graph();
+      const cap = v.graphCap();
+      const ctx = (i) => ({
+        t, selected: h.selected, focused, graph: { row: g.rows[i], lanes: g.lanes, cap },
+        onClick: (i, cx) => { v.focusHere(cx); h.selected = i; openCommit(v, commits[i], cx); cx.notify(); },
+      });
+      return v.scroll.view(t, (i) => {
+        if (i === 0 || i > commits.length + (more ? 1 : 0)) return div().h(6);
+        if (i > commits.length) return moreRow(t, { selected: h.selected === commits.length, focused, loading: h.loading, page: PAGE, onClick: (cx) => { v.focusHere(cx); h.selected = commits.length; loadLog(v, cx, { more: true }); cx.notify(); } });
+        return commitRow(commits[i - 1], i - 1, ctx(i - 1));
+      });
     },
     keys: [
       { caps: ["j", "k"], label: "move", on: { j: (v) => logMove(v, 1), down: (v) => logMove(v, 1), k: (v) => logMove(v, -1), up: (v) => logMove(v, -1) } },
-      { caps: ["enter"], label: "files", rank: 1, on: { enter: (v, cx) => openCommit(v, v.history.current(), cx), right: (v, cx) => openCommit(v, v.history.current(), cx) } },
-      { caps: ["w"], label: "branch / all", rank: 2, on: { w: (v, cx) => toggleLogFilter(v, cx) } },
+      { caps: ["enter"], label: (v) => (v.history.onMore() ? "load more" : "files"), rank: 1, on: { enter: (v, cx) => logEnter(v, cx), right: (v, cx) => logEnter(v, cx) } },
+      { caps: ["a"], label: "all branches / this one", rank: 2, on: { a: (v, cx) => toggleLogAll(v, cx) } },
+      { caps: ["w"], label: "branch only / whole history", rank: 2.5, on: { w: (v, cx) => toggleLogFilter(v, cx) } },
+      { caps: ["m"], label: `load ${PAGE} more`, rank: 2.7, when: (v) => v.history.more, on: { m: (v, cx) => loadLog(v, cx, { more: true }) } },
       { caps: ["escape"], label: "back", rank: 3, on: { escape: back("files"), h: back("files"), left: back("files"), l: back("files") } },
+    ],
+  },
+  filelog: {
+    title: "A file's history",
+    list: () => null,
+    // `log`: a fresh one (`H`); loaded when it has no commits yet.
+    enter: (v, cx, { log } = {}) => {
+      if (log) {
+        v.fileLog = log;
+        v.scroll.top = 0;
+      }
+      if (!v.fileLog.commits.length) loadFileLog(v, cx);
+    },
+    header: (v, t) => {
+      const log = v.fileLog;
+      const name = log.path.split("/").pop();
+      const folder = log.path.includes("/") ? `${log.path.slice(0, log.path.lastIndexOf("/"))}/` : "";
+      return subHeader(t, {
+        title: name,
+        detail: `history${folder ? ` · ${folder}` : ""}`,
+        pill: `${log.commits.length}${log.more ? "+" : ""} commit${log.commits.length === 1 && !log.more ? "" : "s"}`,
+        loading: v.loads.shown(),
+        onBack: (cx) => { v.setMode(log.from, cx); cx.notify(); },
+      });
+    },
+    body: (v, t, focused) => {
+      const log = v.fileLog;
+      const commits = log.commits;
+      if (!commits.length) return empty(t, log.loading ? (v.loads.shown() ? "Loading history…" : "") : "No history: the file isn't committed yet.");
+      const more = log.more;
+      v.scroll.measure(padded([...commits.map(() => COMMIT_ROW), ...(more ? [MORE_ROW] : [])]));
+      const pick = (i, cx) => { v.focusHere(cx); log.selected = i; pickCommit(v, cx); cx.notify(); };
+      return v.scroll.view(t, (i) => {
+        if (i === 0 || i > commits.length + (more ? 1 : 0)) return div().h(6);
+        if (i > commits.length) return moreRow(t, { selected: log.selected === commits.length, focused, loading: log.loading, page: FILE_PAGE, onClick: (cx) => pick(commits.length, cx) });
+        return commitRow(commits[i - 1], i - 1, { t, selected: log.selected, focused, file: true, onClick: pick });
+      });
+    },
+    keys: [
+      { caps: ["j", "k"], label: "move", on: { j: (v) => fileLogMove(v, 1), down: (v) => fileLogMove(v, 1), k: (v) => fileLogMove(v, -1), up: (v) => fileLogMove(v, -1) } },
+      { caps: ["enter"], label: (v) => (v.fileLog.onMore() ? "load more" : "diff"), rank: 1, on: { enter: (v, cx) => pickCommit(v, cx), space: (v, cx) => pickCommit(v, cx) } },
+      { caps: ["m"], label: `load ${FILE_PAGE} more`, rank: 2, when: (v) => v.fileLog.more, on: { m: (v, cx) => loadFileLog(v, cx, { more: true }) } },
+      { caps: ["escape", "q"], label: "back", rank: 3, on: { escape: (v, cx) => v.setMode(v.fileLog.from, cx), q: (v, cx) => v.setMode(v.fileLog.from, cx), h: (v, cx) => v.setMode(v.fileLog.from, cx), left: (v, cx) => v.setMode(v.fileLog.from, cx) } },
     ],
   },
   notes: {

@@ -26,6 +26,63 @@ pub struct CommitInfo {
     pub relative: String,
     /// Branch and tag names pointing at it (`HEAD -> main`, `tag: v1`).
     pub refs: Vec<String>,
+    /// The same refs, told apart (the graph's pills).
+    pub decor: Vec<Decor>,
+    /// Full shas of its parents, first parent first (none: a root commit).
+    pub parents: Vec<String>,
+    /// A file's history only: what the file was in this commit.
+    pub file: Option<FileAt>,
+}
+
+/// A ref pointing at a commit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Decor {
+    pub kind: DecorKind,
+    /// Without `refs/heads/`, `refs/remotes/` or `refs/tags/`.
+    pub name: String,
+    /// The branch HEAD is on (`HEAD -> main`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub current: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DecorKind {
+    /// A detached HEAD.
+    Head,
+    Branch,
+    /// A remote-tracking branch (`origin/main`).
+    Remote,
+    Tag,
+    Other,
+}
+
+/// What a file was in one commit of its history (`log --follow`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileAt {
+    /// Its path in that commit.
+    pub path: String,
+    /// Its path in the commit before, when that commit renamed it.
+    pub orig: Option<String>,
+    pub kind: ChangeKind,
+}
+
+/// What [`Repo::log`] asks git for.
+#[derive(Debug, Clone, Default)]
+pub struct LogQuery<'a> {
+    /// Start here (a hex sha) instead of at HEAD.
+    pub rev: Option<&'a str>,
+    /// Every branch, tag and remote-tracking branch, not only what the start
+    /// reaches.
+    pub all: bool,
+    /// Leave out what this commit reaches: the branch's own commits.
+    pub since: Option<&'a str>,
+    /// Only the commits that touched this file, following renames.
+    pub path: Option<&'a str>,
+    pub limit: usize,
+    pub skip: usize,
+    /// Parents after their children, newest first: what a graph needs.
+    pub date_order: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -892,53 +949,71 @@ impl Repo {
 
     /// Recent commits, newest first.
     pub fn log_commits(&self, limit: usize) -> Result<Vec<CommitInfo>> {
-        self.log_range(None, limit)
+        self.log(&LogQuery {
+            limit,
+            ..LogQuery::default()
+        })
     }
 
     /// Commits reachable from HEAD but not from `merge_base` — i.e. the
     /// commits this branch added on top of its base.
     pub fn log_branch_commits(&self, merge_base: &str, limit: usize) -> Result<Vec<CommitInfo>> {
-        self.log_range(Some(&format!("{merge_base}..HEAD")), limit)
+        self.log(&LogQuery {
+            since: Some(merge_base),
+            limit,
+            ..LogQuery::default()
+        })
     }
 
-    /// `git log [range]`, newest first. `range` is any revision range
-    /// (`<base>..HEAD`); `None` walks all of HEAD's history.
-    fn log_range(&self, range: Option<&str>, limit: usize) -> Result<Vec<CommitInfo>> {
-        let n = limit.to_string();
-        let mut args = vec![
-            "log",
-            "--format=%H%x00%h%x00%an%x00%ad%x00%s%x00%ar%x00%D%x00",
-            "--date=short",
-            "-n",
-            &n,
-        ];
-        if let Some(range) = range {
-            args.push(range);
+    /// `git log` as `q` says, newest first. The file's history takes its
+    /// path literally (no globbing) and, for each commit, says what the file
+    /// was called there.
+    pub fn log(&self, q: &LogQuery) -> Result<Vec<CommitInfo>> {
+        // `--skip` does nothing under `--follow`, and a page of a file's
+        // history must know the name the file had at its top: so a file's
+        // history is read from its start and cut here.
+        let (fetch, skip) = match q.path {
+            Some(_) => (q.skip + q.limit, 0),
+            None => (q.limit, q.skip),
+        };
+        let n = fetch.to_string();
+        let skip = skip.to_string();
+        let since = q.since.map(|s| format!("^{s}"));
+        let mut args = vec!["--literal-pathspecs", "log", "-z", "--decorate=full"];
+        args.push("--format=%H%x00%P%x00%h%x00%an%x00%ad%x00%s%x00%ar%x00%D%x00");
+        args.extend(["--date=short", "-n", &n, "--skip", &skip]);
+        if q.date_order {
+            args.push("--date-order");
+        }
+        if q.path.is_some() {
+            args.extend(["--follow", "-M", "--name-status"]);
+        }
+        if q.all {
+            args.push("--all");
+        } else {
+            args.push(q.rev.unwrap_or("HEAD"));
+        }
+        if let Some(since) = &since {
+            args.push(since);
+        }
+        if let Some(path) = q.path {
+            args.extend(["--", path]);
         }
         let raw = self.git(&args)?;
-        let text = String::from_utf8_lossy(&raw);
-        let fields: Vec<&str> = text.split('\0').collect();
-        let mut commits = Vec::new();
-        for record in fields.as_chunks::<7>().0 {
-            let sha = record[0].trim_start(); // leading \n from the previous record
-            if sha.is_empty() {
-                break;
-            }
-            commits.push(CommitInfo {
-                sha: sha.to_string(),
-                short: record[1].to_string(),
-                author: record[2].to_string(),
-                date: record[3].to_string(),
-                subject: record[4].to_string(),
-                relative: record[5].to_string(),
-                refs: record[6]
-                    .split(", ")
-                    .filter(|r| !r.is_empty())
-                    .map(str::to_string)
-                    .collect(),
-            });
+        let mut commits = parse_log(&raw, q.path);
+        if q.path.is_some() {
+            commits.drain(..q.skip.min(commits.len()));
         }
         Ok(commits)
+    }
+
+    /// `git blame --porcelain` of `path` as of `rev`, or of the working tree
+    /// (see [`crate::blame`]). `rev` must have passed `blame::check_rev`.
+    pub fn blame_porcelain(&self, rev: Option<&str>, path: &str) -> Result<String> {
+        let mut args = vec!["blame", "--porcelain"];
+        args.extend(rev);
+        args.extend(["--", path]);
+        Ok(String::from_utf8_lossy(&self.git(&args)?).into_owned())
     }
 
     /// Files changed by one commit (vs its parent; root commits work too).
@@ -1437,6 +1512,114 @@ fn untracked_stats(facts: Option<FileFacts>) -> (Option<u32>, Option<u32>) {
 }
 
 /// Conflicted first, then directory-grouped lexicographic by path.
+/// `git log -z --decorate=full` with [`Repo::log`]'s format: per commit
+/// eight fields (sha, parents, short sha, author, date, subject, relative
+/// date, decorations), each ended by a NUL, one more NUL, and with
+/// `--name-status` (`path` is given) `\n<status>` and one or two paths. A
+/// merge git lists for a file has no status: the file kept its name there.
+///
+/// A file's name is followed from the newest commit back: a rename (`R`)
+/// gives the name the commits before it knew.
+fn parse_log(raw: &[u8], path: Option<&str>) -> Vec<CommitInfo> {
+    const FIELDS: usize = 8;
+    let text = String::from_utf8_lossy(raw);
+    let tokens: Vec<&str> = text.split('\0').collect();
+    let mut name = path.map(str::to_string);
+    let mut commits = Vec::new();
+    let mut i = 0;
+    while i + FIELDS <= tokens.len() && !tokens[i].is_empty() {
+        let f = &tokens[i..i + FIELDS];
+        i += FIELDS + 1; // the record's own terminator
+        let mut file = None;
+        let status = tokens.get(i).and_then(|t| t.strip_prefix('\n'));
+        if let (true, Some(status)) = (name.is_some(), status) {
+            let moved = status.starts_with('R') || status.starts_with('C');
+            let (orig, now) = if moved {
+                let pair = (tokens.get(i + 1), tokens.get(i + 2));
+                i += 3;
+                match pair {
+                    (Some(a), Some(b)) => (Some(a.to_string()), b.to_string()),
+                    _ => break,
+                }
+            } else {
+                let one = tokens.get(i + 1).map(|p| p.to_string());
+                i += 2;
+                match one {
+                    Some(p) => (None, p),
+                    None => break,
+                }
+            };
+            let kind = match status.chars().next() {
+                Some('A') => ChangeKind::Added,
+                Some('D') => ChangeKind::Deleted,
+                Some('R' | 'C') => ChangeKind::Renamed,
+                _ => ChangeKind::Modified,
+            };
+            name = Some(orig.clone().unwrap_or_else(|| now.clone()));
+            file = Some(FileAt {
+                path: now,
+                orig,
+                kind,
+            });
+        } else if let Some(known) = &name {
+            // A merge: the name the commits after it gave.
+            file = Some(FileAt {
+                path: known.clone(),
+                orig: None,
+                kind: ChangeKind::Modified,
+            });
+        }
+        let decorations = parse_decorations(f[7]);
+        commits.push(CommitInfo {
+            sha: f[0].to_string(),
+            parents: f[1].split_whitespace().map(str::to_string).collect(),
+            short: f[2].to_string(),
+            author: f[3].to_string(),
+            date: f[4].to_string(),
+            subject: f[5].to_string(),
+            relative: f[6].to_string(),
+            refs: decorations.iter().map(|(short, _)| short.clone()).collect(),
+            decor: decorations.into_iter().map(|(_, d)| d).collect(),
+            file,
+        });
+    }
+    commits
+}
+
+/// `%D` with `--decorate=full` (`HEAD -> refs/heads/main, tag: refs/tags/v1,
+/// refs/remotes/origin/main`): each ref as git's short form prints it
+/// (`HEAD -> main`, `tag: v1`, `origin/main`) and as a [`Decor`].
+fn parse_decorations(raw: &str) -> Vec<(String, Decor)> {
+    let mut out = Vec::new();
+    for item in raw.split(", ").filter(|r| !r.is_empty()) {
+        let decor = |kind, name: &str, current| Decor {
+            kind,
+            name: name.to_string(),
+            current,
+        };
+        let (short, d) = if let Some(full) = item.strip_prefix("HEAD -> ") {
+            let name = full.strip_prefix("refs/heads/").unwrap_or(full);
+            (
+                format!("HEAD -> {name}"),
+                decor(DecorKind::Branch, name, true),
+            )
+        } else if let Some(full) = item.strip_prefix("tag: ") {
+            let name = full.strip_prefix("refs/tags/").unwrap_or(full);
+            (format!("tag: {name}"), decor(DecorKind::Tag, name, false))
+        } else if let Some(name) = item.strip_prefix("refs/heads/") {
+            (name.to_string(), decor(DecorKind::Branch, name, false))
+        } else if let Some(name) = item.strip_prefix("refs/remotes/") {
+            (name.to_string(), decor(DecorKind::Remote, name, false))
+        } else if item == "HEAD" {
+            (item.to_string(), decor(DecorKind::Head, item, false))
+        } else {
+            (item.to_string(), decor(DecorKind::Other, item, false))
+        };
+        out.push((short, d));
+    }
+    out
+}
+
 fn sort_entries(entries: &mut [FileEntry]) {
     entries.sort_by(|a, b| {
         let conflict = |e: &FileEntry| e.kind != ChangeKind::Conflicted;
@@ -1543,5 +1726,95 @@ mod tests {
             .map(|e| e.path.to_string_lossy().to_string())
             .collect();
         assert_eq!(paths, vec!["m/conflict.rs", "a.rs", "z/deep.rs"]);
+    }
+
+    /// One record of `git log -z` as [`Repo::log`] asks for it.
+    fn record(sha: &str, parents: &str, subject: &str, decor: &str) -> String {
+        format!(
+            "{sha}\0{parents}\0{}\0t\0 2026-12-01\0{subject}\03 days ago\0{decor}\0\0",
+            &sha[..3]
+        )
+    }
+
+    #[test]
+    fn log_records_carry_parents_and_refs_told_apart() {
+        let raw = [
+            record("aaa111", "bbb222 ccc333", "merge", "HEAD -> refs/heads/main, tag: refs/tags/v1, refs/remotes/origin/main, refs/heads/x"),
+            record("bbb222", "", "root", ""),
+        ]
+        .concat();
+        let commits = parse_log(raw.as_bytes(), None);
+        assert_eq!(commits.len(), 2);
+        assert_eq!(commits[0].parents, ["bbb222", "ccc333"]);
+        assert!(commits[1].parents.is_empty());
+        assert_eq!(
+            commits[0].refs,
+            ["HEAD -> main", "tag: v1", "origin/main", "x"]
+        );
+        let kinds: Vec<_> = commits[0]
+            .decor
+            .iter()
+            .map(|d| (d.kind, d.name.as_str(), d.current))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                (DecorKind::Branch, "main", true),
+                (DecorKind::Tag, "v1", false),
+                (DecorKind::Remote, "origin/main", false),
+                (DecorKind::Branch, "x", false),
+            ]
+        );
+        assert!(commits[0].file.is_none());
+        assert_eq!(commits[1].subject, "root");
+        assert_eq!(parse_decorations("HEAD")[0].1.kind, DecorKind::Head);
+        assert_eq!(parse_decorations("refs/stash")[0].0, "refs/stash");
+        assert!(parse_decorations("").is_empty());
+    }
+
+    #[test]
+    fn a_files_log_follows_the_name_back_through_a_rename() {
+        // Newest first: an edit, a merge git lists with no status, the
+        // rename (new.rs from old.rs), then the file's own start.
+        let raw = [
+            record("aaa111", "bbb222", "edit", ""),
+            "\nM\0new.rs\0".to_string(),
+            record("bbb222", "ccc333 ddd444", "merge", ""),
+            record("ccc333", "eee555", "rename", ""),
+            "\nR087\0old.rs\0new.rs\0".to_string(),
+            record("eee555", "", "add", ""),
+            "\nA\0old.rs\0".to_string(),
+        ]
+        .concat();
+        let commits = parse_log(raw.as_bytes(), Some("new.rs"));
+        let files: Vec<_> = commits
+            .iter()
+            .map(|c| {
+                let f = c.file.as_ref().unwrap();
+                (
+                    c.subject.as_str(),
+                    f.path.as_str(),
+                    f.orig.as_deref(),
+                    f.kind,
+                )
+            })
+            .collect();
+        assert_eq!(
+            files,
+            [
+                ("edit", "new.rs", None, ChangeKind::Modified),
+                ("merge", "new.rs", None, ChangeKind::Modified),
+                ("rename", "new.rs", Some("old.rs"), ChangeKind::Renamed),
+                ("add", "old.rs", None, ChangeKind::Added),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_log_cut_short_gives_what_was_whole() {
+        let mut raw = record("aaa111", "", "one", "");
+        raw.push_str("bbb222\0");
+        assert_eq!(parse_log(raw.as_bytes(), None).len(), 1);
+        assert!(parse_log(b"", None).is_empty());
     }
 }

@@ -148,7 +148,7 @@ export function renderRow(item, ctx) {
 // One row's spans as boxes, each in the colours it is drawn in: a span tinted
 // like its row is painted once (twice would stack the translucent tint), and
 // a colour too dim on what's behind it is lifted (readable).
-function spans(list, rowBg, { t, selected, cursor }) {
+export function spans(list, rowBg, { t, selected, cursor }) {
   return list.map(([text, fg, bg]) => {
     const own = Boolean(bg) && !selected && bg !== rowBg;
     const behind = [selected ? t.selection : rowBg && color(rowBg, t), cursor, own && color(bg, t)].filter(Boolean);
@@ -194,7 +194,7 @@ function pairRow(item, ctx) {
 
 // The cursor row's wash: the theme's text colour at 10% (6% when the pane
 // isn't focused), lighter on a dark theme and darker on a light one.
-function cursorTint(t, focused) {
+export function cursorTint(t, focused) {
   return `${String(t.foreground).slice(0, 7)}${focused ? "1a" : "0f"}`;
 }
 

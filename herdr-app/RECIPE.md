@@ -61,8 +61,13 @@ of it out and brings back the stock Changes panel.
   them for 5s. The commit row and the footer stay at the panel's bottom,
   also when the list is empty or loading.
 - **History** (`l`): commits with subject, refs, short sha, age and author;
-  a commit opens its files. **Notes** (`n`): each note's `file:lines` and
-  first line.
+  a commit opens its files. Left of each commit the graph (this fork): its lane
+  lines and node, a ring for a merge, a colour per lane from the theme's ANSI
+  colours; refs are pills (the current branch in `accent`, tags `muted`, remote
+  branches `dim`); the last row loads the next 500. **File history** (`H` on a
+  file; this fork): the same rows without the graph, with "added", "deleted" or
+  "renamed from …" under the row, 200 at a time. **Notes** (`n`): each note's
+  `file:lines` and first line.
 - **The diff pane**, full height at the tab's right edge, just left of the
   panel: a header (status, path, `+a −d`, a scope tag: `staged`,
   `uncommitted`, `vs <base>` or `commit <sha>`, ×) and the diff in the
@@ -78,6 +83,13 @@ of it out and brings back the stock Changes panel.
 - **Preview**, for markdown, images, SVG and HTML: a `Diff | Preview`
   toggle in the header; markdown rendered, an image fitted, a changed image
   before | after side by side.
+- **Blame** (this fork), for every file that is text: the toggle is
+  `Diff | Blame` (`Diff | Preview | Blame` for a file that previews). A gutter
+  of 218 px (short sha in `accent`, author in `muted`, age in `dim`) on the
+  first line of each run of one commit, a faint band on every other run, the
+  line number, the line in syntax colours. "not committed" in `dim` for lines
+  nobody committed. Under the lines, the cursor line's commit in full. Side by
+  side, whitespace and notes are of the diff and don't show.
 - **cmd-g's tab** "gitview": the diff on the left, the list on the right.
 - **Dialogs**: "Discard changes?" (the app's confirm), "Send N notes to…"
   (the agents, this space's first), the keys card (`?`), and "Save them?"
@@ -96,10 +108,12 @@ of it out and brings back the stock Changes panel.
 - **List keys**: `s` stage, `u` unstage, `x` discard (asks first) the row,
   folder or section; `enter` opens the file in the editor (on a folder:
   folds it); `h`/`←` and `→` fold and unfold; `t` flat or tree; `w` the next
-  view (Since, Uncommitted, Branch, Committed); `e` marks the file viewed or
+  view (Since, Uncommitted, Branch, Committed); `H` the file's history
+  (`esc` or `q` back; `enter`, `space` or a click shows a commit's diff); `e` marks the file viewed or
   not; `E` hides or shows the viewed files; `/` filters the files by path
   (every word, any order, any case; `enter` keeps the filter, `esc` clears
-  it); `l` history; `n` notes; `p` send notes; `c` the
+  it); `l` history (`a` all branches or this one, `w` the branch's own commits or
+  all, `m` or the last row the next 500); `n` notes; `p` send notes; `c` the
   commit message (enter commits, shift-enter a new line, esc leaves it);
   `g`/`G` first and last; `r` refresh; `?` all keys. Chords with cmd, ctrl
   or alt are left to the app.
@@ -108,7 +122,12 @@ of it out and brings back the stock Changes panel.
   (staged or unstaged diffs only); `s`/`u`/`x` act on the shown file; `J`/`K`
   the next or previous file (the list follows); `m` Diff or Preview; `|`
   inline or side by side; `w` hides or shows whitespace changes; `enter` the
-  editor at the cursor's line; `esc` clears the selection. Side by side the
+  editor at the cursor's line; `esc` clears the selection. `m` goes through
+  Diff, Preview (when the file has one) and Blame. In Blame `j`/`k`, page keys,
+  `g`/`G`, the wheel and clicks move the cursor line; `enter` (or a double click)
+  asks the list to open that line's commit (`gitview.ask` op `commit`, the list
+  answers as History does); `b` blames the file before the line's commit (`esc`
+  goes back, one step at a time); `e` opens the editor at the line. Side by side the
   cursor steps over rows (a removed line and the added one beside it are one
   row), a note is about the new side's lines and sits under the row, full
   width.
@@ -192,11 +211,16 @@ of it out and brings back the stock Changes panel.
   `gitview.changed` (a repo changed). Per-tab keys drop tabs that are gone.
   Settings kept for the next copy: `gitview.viewed` (the marks, with
   `gitview.viewedSeq`: a copy reads the list when it moved), `gitview.hideViewed`,
-  `gitview.diffSide` (side by side) and `gitview.diffWs` (whitespace hidden).
+  `gitview.diffSide` (side by side), `gitview.diffWs` (whitespace hidden) and
+  `gitview.blame` (the pane shows Blame).
 - **The binary** `mods/gitview/bin/herdr-gitview`, paths in
   `mods/gitview/config.json`:
-  `json status|diff|file|stage|unstage|discard|commit|log|commit-files|notes|nvim|editor|send|sidebar`
-  (`diff --ignore-all-space` leaves out whitespace-only changes, as `git diff -w`)
+  `json status|diff|file|stage|unstage|discard|commit|log|blame|commit-files|notes|nvim|editor|send|sidebar`
+  (`diff --ignore-all-space` leaves out whitespace-only changes, as `git diff -w`;
+  `log` takes `--all`, `--skip`, `--rev` and `--path` (a file's history, renames
+  followed, each commit with the file's name there) and gives each commit its
+  `parents` and `decor`; `blame --path P [--rev R]` is `git blame --porcelain`
+  with its limits: 20,000 lines, 2 MiB, no binary)
   and `app-setup install|uninstall`. Every repo op takes `--on <machine>`
   (git runs there through `hc exec --on`) and `--root`. The contract is the
   module doc of `src/appjson.rs`.
@@ -234,6 +258,10 @@ of it out and brings back the stock Changes panel.
   terminal opens right of the diff pane and the diff pane closes, in one
   turn; the copy that ran Enter may be the closing diff pane, so the
   editor's record is written first and any copy finds its terminal.
+- The graph's bends are stroked paths in percent of their box, made once per
+  shape and reused. Untested against the live app: if `paint_path` doesn't take
+  them, the lines and nodes stay and only the bends are missing (the pane
+  warns once in the log).
 - Swap panes in one turn (open or split the new one off the old one, then
   close the old), or the terminals widen and narrow again.
 - herdr-nvim runs in its daemon's folder: don't take its pane's folder as the
@@ -258,8 +286,11 @@ of it out and brings back the stock Changes panel.
 - `s`/`u`/`x` and the buttons change exactly what git says; discard asks
   first; the commit row commits the staged files, or everything with none
   staged, and refuses with conflicts.
-- History lists commits and a commit's files; notes show as cards and reach
-  an agent's input without the clipboard.
+- History lists commits with their graph (this branch or all, 500 at a time)
+  and a commit's files; `H` lists one file's commits and shows its diff in
+  any of them; Blame names each line's commit, opens it in the list and goes
+  back before it; notes show as cards and reach an agent's input without the
+  clipboard.
 - Enter opens the editor at the line; with herdr-nvim, `:q` brings the diff
   back and moving to another file swaps nvim for its diff.
 - cmd-shift-g hides the panel with its unit and shows it with the selected
