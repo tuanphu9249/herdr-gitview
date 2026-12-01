@@ -440,14 +440,14 @@ test("start: the lease, then the item; the record says ready with the item's tit
   assert.equal(rec.comments.length, 1);
 });
 
-test("a first look whose exec never answers (the app dropped it) is given up after 8 s and tried again by the next tick", async () => {
+test("a first look whose exec never answers (the app dropped it) is given up after 3 s and tried again by the next tick", async () => {
   fresh();
   let first = true;
   const { s, calls } = session({ lease: () => (first ? (first = false, new Promise(() => {})) : { ok: true }) });
   world.now = 1000;
   s.start(); // never settles
   await Promise.resolve();
-  world.now = 5000;
+  world.now = 2000;
   s.tick(); // too early: still waiting behind the stuck job
   world.now = 10000;
   await s.tick();

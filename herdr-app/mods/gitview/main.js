@@ -1338,8 +1338,18 @@ export default class GitList extends View {
   openFilter(cx) {
     if (this.mode !== "files" || !this.work) return;
     this.filterOpen = true;
-    this.filterInput.focus();
     cx.notify();
+    // The field is drawn only while the filter is open: a focus before its
+    // first frame goes nowhere, and no key reached it (seen 2026-12-01). So
+    // the focus comes after the frame, and once more for a slow one.
+    cx.spawn(async (cx) => {
+      for (const wait of [30, 120]) {
+        await cx.sleep(wait);
+        if (!this.filterOpen || this.filtering) return;
+        this.filterInput.focus();
+        cx.notify();
+      }
+    });
   }
 
   setQuery(query, cx) {
@@ -1425,7 +1435,9 @@ export default class GitList extends View {
     const client = createReviewClient({ exec, write: (path, text) => writeTextFile(path, text, null), home: home() });
     this.review = new ReviewSession({ client, tab, id: r.id });
     cx.timer.every(LEASE_MS, (cx) => { this.review?.tick().then(() => cx.notify()); });
-    cx.spawn(async (cx) => { await this.review.start(); cx.notify(); });
+    // The launcher pane closes right after it opened this list, and the app drops an exec that runs while a mod
+    // pane closes (RECIPE.md "Watch out"): the first look waits for that, so it is not the one dropped.
+    cx.spawn(async (cx) => { await cx.sleep(400); await this.review.start(); cx.notify(); });
     if (!this.reviewPlan.base) return false;
     // The Committed view against the review's target: the ref git names (the
     // local branch, else the remote one) becomes the review's own base, which

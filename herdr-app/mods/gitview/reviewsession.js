@@ -11,7 +11,7 @@ import { patchReview, reviewIn } from "./reviewstore.js";
 
 export const LEASE_MS = 5000; // a lease is live 15 s after its last call
 const RETRY_MS = 3000;
-export const STUCK_MS = 8000; // an exec has its own 30 s limit; a dropped one never answers
+export const STUCK_MS = 3000; // an exec has its own 30 s limit; a dropped one never answers
 
 const HELD = "This review is open in another tab. Close it there, or switch to that tab.";
 const CLOSED = "This review is already closed.";

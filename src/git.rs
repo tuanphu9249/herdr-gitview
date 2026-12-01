@@ -298,13 +298,24 @@ impl Repo {
 
     /// `(adds, dels)` for untracked files: every line is an add; none for
     /// binaries and files over 1 MiB (see [`untracked_stats`]).
+    ///
+    /// Only the first [`Self::UNTRACKED_STATS_MAX`] files are read: counting
+    /// lines reads each file, and a folder of 20,000 untracked files made
+    /// every status take over 2 s (seen 2026-12-01). The rest get no counts.
     fn untracked_stats_many(&self, paths: &[&Path]) -> Vec<(Option<u32>, Option<u32>)> {
-        self.machine
-            .measure(&self.root, paths)
+        let read = paths.len().min(Self::UNTRACKED_STATS_MAX);
+        let mut stats: Vec<(Option<u32>, Option<u32>)> = self
+            .machine
+            .measure(&self.root, &paths[..read])
             .into_iter()
             .map(untracked_stats)
-            .collect()
+            .collect();
+        stats.resize(paths.len(), (None, None));
+        stats
     }
+
+    /// How many untracked files a status reads to count their lines.
+    const UNTRACKED_STATS_MAX: usize = 300;
 
     // ---- branch / base ----------------------------------------------------
 

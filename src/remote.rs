@@ -294,7 +294,24 @@ impl Machine {
     /// there), so it's the same here and there. `-` when it isn't a file.
     /// One that can't be told (a failed call, a newline in the name) is a
     /// value never given before, so it never looks unchanged.
+    ///
+    /// Here (not on another machine) only the first [`FINGERPRINT_HASH_MAX`]
+    /// files are hashed. The rest get a stamp of their size and change time:
+    /// hashing reads every file, and a folder of 20,000 untracked files
+    /// (280 MB) made every status take over 2 s (seen 2026-12-01). Such a
+    /// stamp moves on a touch that keeps the content; that only draws a diff
+    /// again.
     pub fn fingerprints(&self, dir: &Path, paths: &[&Path]) -> Vec<String> {
+        if *self != Machine::Local || paths.len() <= FINGERPRINT_HASH_MAX {
+            return self.fingerprints_hashed(dir, paths);
+        }
+        let (hashed, stamped) = paths.split_at(FINGERPRINT_HASH_MAX);
+        let mut out = self.fingerprints_hashed(dir, hashed);
+        out.extend(stamped.iter().map(|p| stamp_local(&dir.join(p))));
+        out
+    }
+
+    fn fingerprints_hashed(&self, dir: &Path, paths: &[&Path]) -> Vec<String> {
         let mut out = Vec::with_capacity(paths.len());
         for (names, asked) in batches(paths) {
             let mut argv = vec!["sh", "-c", FINGERPRINT, "sh"];
@@ -320,6 +337,25 @@ impl Machine {
             }));
         }
         out
+    }
+}
+
+/// How many files one status hashes here for their fingerprints.
+const FINGERPRINT_HASH_MAX: usize = 400;
+
+/// A file's size and change time as a fingerprint (`-` when it isn't a
+/// file): what [`Machine::fingerprints`] gives past [`FINGERPRINT_HASH_MAX`].
+fn stamp_local(path: &Path) -> String {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.is_file() => {
+            let changed = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            format!("s{}m{changed}", m.len())
+        }
+        _ => "-".to_string(),
     }
 }
 

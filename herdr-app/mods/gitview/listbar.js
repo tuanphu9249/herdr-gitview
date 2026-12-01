@@ -44,7 +44,7 @@ export function listBar(t, h) {
           .text_size(12)
           .text_color(t.foreground)
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-          .child(Input.new(h.input).w_full()),
+          .child(Input.new(h.input).flex_1().min_w(0).h(20).flex().items_center().text_size(12).text_color(t.foreground)),
       ),
     )
     .when(h.open || Boolean(h.query), (e) => e.child(iconButton(t, "gitview-filter-clear", "x", "Clear the filter (esc)", h.onClear)))
