@@ -17,6 +17,8 @@ export const NO_LENS = Object.freeze({ query: "", hide: false, marks: new Map() 
 const spotOf = (row) => (row && row.kind !== "header" ? { section: row.section.id, path: row.kind === "file" ? row.file.path : row.path } : null);
 const isAt = (row, spot) =>
   Boolean(spot) && row.kind !== "header" && row.section.id === spot.section && (row.kind === "file" ? row.file.path : row.path) === spot.path;
+// A spot as a lookup string (rebuild indexes the rows by it).
+const spotKey = (spot) => `${spot.section}\0${spot.path}`;
 
 export class FileList {
   // status: the engine's `status` (or `{sections}` for a commit);
@@ -33,6 +35,12 @@ export class FileList {
     this.folded = folded;
     this.rows = [];
     this.order = [];
+    // What the rows give, worked out when they change (rebuild), not on every
+    // draw: where each row and each spot is, and the header's totals.
+    this.byKey = new Map();
+    this.bySpot = new Map();
+    this.count = 0;
+    this.sum = { add: 0, del: 0 };
   }
 
   rebuild(tree) {
@@ -46,6 +54,18 @@ export class FileList {
     // Every row as it would show with no section folded: j/k from a row a
     // fold hid still know where it was.
     this.order = this.folded.size ? listRows(this.shown, { tree, collapsed: this.collapsed }) : this.rows;
+    this.byKey = new Map();
+    this.bySpot = new Map();
+    this.rows.forEach((r, i) => {
+      this.byKey.set(r.key, i);
+      const spot = spotOf(r);
+      if (spot && !this.bySpot.has(spotKey(spot))) this.bySpot.set(spotKey(spot), i);
+    });
+    // The header's "N files" and "+A −D": of the files the filter lets
+    // through; a list with a `whole` (the Since view) counts those.
+    const whole = this.status?.whole ? narrowFiles(this.status.whole, this.lens.query) : null;
+    this.count = whole ? whole.length : this.scoped.sections.reduce((n, s) => n + s.files.length, 0);
+    this.sum = whole ? lineTotals([{ files: whole }]) : lineTotals(this.scoped.sections);
   }
 
   // The filter, the marks or the hidden viewed files changed (the lens): the
@@ -129,26 +149,24 @@ export class FileList {
   // `whole` (the Since view: the base's merge-base → the working tree) counts
   // those, so a file in two sections is one.
   files() {
-    if (this.status?.whole) return narrowFiles(this.status.whole, this.lens.query).length;
-    return this.scoped?.sections.reduce((n, s) => n + s.files.length, 0) ?? 0;
+    return this.count;
   }
 
   // {add, del} over the same files (lineTotals).
   totals() {
-    if (this.status?.whole) return lineTotals([{ files: narrowFiles(this.status.whole, this.lens.query) }]);
-    return lineTotals(this.scoped?.sections);
+    return this.sum;
   }
 
   index(row) {
-    return row ? this.rows.findIndex((r) => r.key === row.key) : -1;
+    return row ? this.byKey.get(row.key) ?? -1 : -1;
   }
 
   selectedIndex() {
-    return this.rows.findIndex((r) => isAt(r, this.selected));
+    return this.selected ? this.bySpot.get(spotKey(this.selected)) ?? -1 : -1;
   }
 
   row() {
-    return this.rows.find((r) => isAt(r, this.selected)) ?? null;
+    return this.rows[this.selectedIndex()] ?? null;
   }
 
   // What the diff pane shows for this list: the selected file, else the
@@ -192,7 +210,8 @@ export class FileList {
       return this.rows.find((r) => r.section.id === id && (r.kind === "dir" ? r.path === path : r.kind === "file" && r.file.path === path)) ?? null;
     }
     if (what.startsWith("section:")) return this.rows.find((r) => r.kind === "header" && r.section.id === what.slice(8)) ?? null;
-    if (what.endsWith("/")) return this.rows.find((r) => r.kind === "dir" && r.path === what) ?? null;
+    // A "folder/" is a folder row, or an untracked folder entry (a file whose path ends in "/").
+    if (what.endsWith("/")) return this.rows.find((r) => r.kind === "dir" && r.path === what) ?? this.rows.find((r) => r.kind === "file" && r.file.path === what) ?? null;
     return this.rows.find((r) => r.kind === "file" && r.file.path === what) ?? null;
   }
 

@@ -31,6 +31,7 @@ export function reviewOn(tab) {
 // The record of a review that is just opening.
 export const newReview = ({ id, returnTab = null, plan }) => ({
   id, returnTab, plan, phase: "loading", message: "", title: "", session: "", comments: [], scopes: {}, rev: 0, savedRev: 0, adopted: 0, hash: null, saveError: "",
+  opened: Date.now(), // when it began (the bar shows its loading line only after a moment)
 });
 
 // Writes the tab's record (the tabs that are gone drop out, so shared.json

@@ -78,3 +78,37 @@ test("a lost load tells its copy (onLost), so its own flags (a commit running) e
   assert.deepEqual(lost, ["commit"]);
   assert.equal(loads.busy(), false);
 });
+
+test("asks that come while one runs are one wait: it starts no sooner than the gap after the last began", async () => {
+  reset();
+  const loads = new Loads();
+  const starts = [];
+  const first = gate();
+  const t0 = Date.now();
+  const real = { spawn: (f) => f(real), sleep: (ms) => new Promise((r) => setTimeout(r, ms)), notify() {} }; // a real sleep
+  loads.latest(real, "status", async () => { starts.push(Date.now() - t0); await first.p; }, { gap: 80 });
+  for (const n of [2, 3, 4]) loads.latest(real, "status", async () => { starts.push(Date.now() - t0); }, { gap: 80 });
+  first.open();
+  // The wait is not a load: commands don't wait for it.
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(loads.busy(), false);
+  // An ask in the wait replaces the one waiting.
+  loads.latest(real, "status", async () => { starts.push(Date.now() - t0); }, { gap: 80 });
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(starts.length, 2);
+  assert.ok(starts[1] >= 70, `second started at ${starts[1]} ms`);
+});
+
+test("a quiet load that found nothing new asks for no redraw; a loud one always does", async () => {
+  reset();
+  const loads = new Loads();
+  let redraws = 0;
+  const here = { spawn: (f) => f(here), sleep: cx.sleep, notify: () => redraws++ };
+  loads.run(here, "status", async () => false, { quiet: true });
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(redraws, 0);
+  loads.run(here, "status", async () => false, { quiet: false });
+  loads.run(here, "status", async () => {}, { quiet: true });
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(redraws >= 2, true);
+});

@@ -571,16 +571,20 @@ impl Repo {
     ///
     /// `skip_submodules`: start with `--ignore-submodules=dirty` (the caller
     /// knows this repo needs it). Also says whether that flag was used.
+    ///
+    /// `folders`: an untracked folder is one `folder/` record, as git's own
+    /// `--untracked-files=normal` has it, not a record per file.
     fn status_raw_with(
         &self,
         show_untracked: bool,
         app: bool,
         skip_submodules: bool,
+        folders: bool,
     ) -> Result<(Vec<u8>, bool)> {
-        let untracked = if show_untracked {
-            "--untracked-files=all"
-        } else {
-            "--untracked-files=no"
+        let untracked = match (show_untracked, folders) {
+            (false, _) => "--untracked-files=no",
+            (true, false) => "--untracked-files=all",
+            (true, true) => "--untracked-files=normal",
         };
         let mut args = vec!["status", "--porcelain=v2", "-z", untracked];
         if app {
@@ -621,7 +625,7 @@ impl Repo {
 
     /// [`Repo::status_raw_with`] the plain way: its bytes.
     fn status_raw(&self, show_untracked: bool, app: bool) -> Result<Vec<u8>> {
-        Ok(self.status_raw_with(show_untracked, app, false)?.0)
+        Ok(self.status_raw_with(show_untracked, app, false, false)?.0)
     }
 
     pub fn worktree_status(&self, show_untracked: bool) -> Result<Vec<FileEntry>> {
@@ -671,7 +675,15 @@ impl Repo {
         skip_submodules: bool,
     ) -> Result<AppStatus> {
         let numstats = self.start_numstats();
-        let raw = self.status_raw_with(show_untracked, true, skip_submodules);
+        let raw = self.status_raw_with(show_untracked, true, skip_submodules, false);
+        // Too many untracked files for a list: the folders, as git shows
+        // them (a second status, only for such a repo).
+        let raw = match raw {
+            Ok((raw, skipped)) if untracked_count(&raw) > UNTRACKED_FILES_MAX => {
+                self.status_raw_with(show_untracked, true, skipped, true)
+            }
+            other => other,
+        };
         let numstats = finish_numstats(numstats);
         let ((raw, skipped_submodules), numstats) = (raw?, numstats?);
         let entries = self.worktree_entries(&raw, &numstats)?;
@@ -717,9 +729,11 @@ impl Repo {
         })
     }
 
-    /// [`Repo::branch_changes`] with a rev per file and the ignored folders.
+    /// [`Repo::branch_changes`] with a rev per file and the ignored folders;
+    /// past [`UNTRACKED_FILES_MAX`] untracked files, each untracked folder is
+    /// one entry (its path ends in `/`).
     pub fn app_branch_status(&self, merge_base: &str, show_untracked: bool) -> Result<AppStatus> {
-        let entries = self.branch_changes(merge_base, show_untracked)?;
+        let entries = self.branch_changes_with(merge_base, show_untracked, true)?;
         let present: Vec<&Path> = entries
             .iter()
             .filter(|e| e.kind != ChangeKind::Deleted)
@@ -778,14 +792,16 @@ impl Repo {
                 merge_stat(&mut stats, path, stat);
             }
         }
+        // A folder entry has no counts (and nothing to read).
         let untracked: Vec<&Path> = entries
             .iter()
-            .filter(|e| e.kind == ChangeKind::Untracked)
+            .filter(|e| e.kind == ChangeKind::Untracked && !is_folder(&e.path))
             .map(|e| e.path.as_path())
             .collect();
         let mut untracked = self.untracked_stats_many(&untracked).into_iter();
         for entry in &mut entries {
             match entry.kind {
+                ChangeKind::Untracked if is_folder(&entry.path) => {}
                 ChangeKind::Untracked => {
                     (entry.adds, entry.dels) = untracked.next().unwrap_or((None, None));
                 }
@@ -806,6 +822,17 @@ impl Repo {
     // ---- branch scope -----------------------------------------------------
 
     pub fn branch_changes(&self, merge_base: &str, show_untracked: bool) -> Result<Vec<FileEntry>> {
+        self.branch_changes_with(merge_base, show_untracked, false)
+    }
+
+    /// [`Repo::branch_changes`]; `folders`: past [`UNTRACKED_FILES_MAX`]
+    /// untracked files, an untracked folder is one entry ending in `/`.
+    fn branch_changes_with(
+        &self,
+        merge_base: &str,
+        show_untracked: bool,
+        folders: bool,
+    ) -> Result<Vec<FileEntry>> {
         let raw = self.git(&["diff", merge_base, "--name-status", "-z", "-M"])?;
         let mut entries = parse_name_status(&raw)?;
 
@@ -833,16 +860,31 @@ impl Repo {
         if show_untracked {
             let seen: std::collections::HashSet<PathBuf> =
                 entries.iter().map(|e| e.path.clone()).collect();
-            let raw = self.git(&["ls-files", "--others", "--exclude-standard", "-z"])?;
+            let others = ["ls-files", "--others", "--exclude-standard", "-z"];
+            let mut raw = self.git(&others)?;
+            if folders && untracked_count_nul(&raw) > UNTRACKED_FILES_MAX {
+                // `--directory` gives a wholly untracked folder as one
+                // `folder/`, as git status does.
+                raw = self.git(&[&others[..], &["--directory", "--no-empty-directory"][..]].concat())?;
+            }
             let paths: Vec<PathBuf> = String::from_utf8_lossy(&raw)
                 .split('\0')
                 .filter(|s| !s.is_empty())
                 .map(PathBuf::from)
                 .filter(|p| !seen.contains(p))
                 .collect();
-            let refs: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
-            let stats = self.untracked_stats_many(&refs);
-            for (path, (adds, dels)) in paths.into_iter().zip(stats) {
+            let files: Vec<&Path> = paths
+                .iter()
+                .map(PathBuf::as_path)
+                .filter(|p| !is_folder(p))
+                .collect();
+            let mut stats = self.untracked_stats_many(&files).into_iter();
+            for path in paths {
+                let (adds, dels) = if is_folder(&path) {
+                    (None, None)
+                } else {
+                    stats.next().unwrap_or((None, None))
+                };
                 entries.push(FileEntry {
                     path,
                     orig_path: None,
@@ -1335,6 +1377,25 @@ fn porcelain_records(raw: &[u8]) -> Vec<Record> {
         });
     }
     out
+}
+
+/// More untracked files than this: a status lists the untracked folders, not
+/// their files (21,000 rows made the list slow, seen 2026-12-01).
+pub const UNTRACKED_FILES_MAX: usize = 200;
+
+/// An entry that is an untracked folder (its path ends in `/`).
+fn is_folder(path: &Path) -> bool {
+    path.as_os_str().as_encoded_bytes().ends_with(b"/")
+}
+
+/// The untracked (`? `) records of a porcelain status.
+fn untracked_count(raw: &[u8]) -> usize {
+    raw.split(|b| *b == 0).filter(|r| r.starts_with(b"? ")).count()
+}
+
+/// The paths of a `ls-files -z` answer.
+fn untracked_count_nul(raw: &[u8]) -> usize {
+    raw.split(|b| *b == 0).filter(|r| !r.is_empty()).count()
 }
 
 /// A rev: a hash of `parts`, 16 hex digits.

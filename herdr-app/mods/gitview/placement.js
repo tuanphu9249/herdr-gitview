@@ -100,8 +100,12 @@ export function cycleEdge(was, now) {
 // hide is seen whatever tab shows and whether or not it has a diff pane.
 // cmd-shift-g also says so itself (`hiddenBy`), before it hides the panel:
 // the list may look only after it's shown again.
+// How long a hide that this copy asked for may take to land.
+const HIDING_MS = 2000;
+
 class PanelCycle {
   constructor() {
+    this.hiding = 0; // until when a hide this copy asked for is on its way (look)
     this.shown = null; // not looked yet
     this.space = null;
     this.aside = false; // hidden for cmd-g's tab (stepAside)
@@ -117,12 +121,32 @@ class PanelCycle {
     if (own && p.shown && !this.aside) {
       this.aside = true;
       this.shown = false; // not a hide: nothing closes
+      this.hiding = Date.now() + HIDING_MS;
       run("layout.hide", { id: p.panel });
     } else if (!own && this.aside) {
       this.aside = false;
       if (p.stack) run("layout.select", { stack: p.stack, child: p.slot });
       run("layout.show", { id: p.panel });
     }
+  }
+
+  // A review's tab was built in the background and is about to show
+  // (`gitview.reveal:<tab>`, sent by `local-review`): the panel steps aside
+  // first and the tab is selected once the hide has landed (the app applies a
+  // layout change a few frames after the command, not with it), so the tab
+  // shows with no panel to take away a moment later (stepAside would do it
+  // after the tab shows). With no panel on screen the tab is selected at once.
+  reveal(tab, cx) {
+    const p = panelState();
+    if (!p?.shown || this.aside) return run("tab.select", { id: tab });
+    this.aside = true;
+    this.shown = false; // not a hide: nothing closes
+    this.hiding = Date.now() + HIDING_MS;
+    run("layout.hide", { id: p.panel });
+    cx.spawn(async (cx) => {
+      for (let i = 0; i < 15 && panelState()?.shown; i++) await cx.sleep(20);
+      run("tab.select", { id: tab });
+    });
   }
 
   // Whether stepAside has something to do.
@@ -133,6 +157,13 @@ class PanelCycle {
   // This look's edge (cycleEdge).
   look() {
     const space = spaces().find((s) => s.active) ?? null;
+    // A hide this copy asked for (stepAside, reveal) lands a few frames after
+    // the command: a look before that sees the panel still shown, which is
+    // not a show, and one after it sees it hidden, which is not the person's hide.
+    if (this.hiding) {
+      if (PANEL.shown() && Date.now() < this.hiding) return null;
+      this.hiding = 0;
+    }
     const { was, edge } = cycleEdge(this, { shown: PANEL.shown(), space: space?.id ?? null, tabs: space?.tabs.map((t) => t.id) ?? [] });
     Object.assign(this, was);
     return edge;

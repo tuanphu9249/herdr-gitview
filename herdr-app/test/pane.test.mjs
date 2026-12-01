@@ -78,3 +78,33 @@ test("the list draws its history with the graph, a file's history, and the load-
   narrow.width = 120;
   assert.equal(narrow.graphCap(), 4);
 });
+
+test("an untracked folder has no diff, no blame, and no discard: the pane draws one line", () => {
+  reset({ props: { tab: "t1" }, spaces: [{ id: "s", tabs: [{ id: "t1" }] }] });
+  const p = new GitDiff();
+  p.init({}, cx);
+  const view = { root: "/r", on: null, path: "big/", kind: "untracked", letter: "U", section: "changes", scope: "untracked folder", rev: "x", add: null, del: null };
+  p.view = view;
+  p.diffView = view;
+  p.diff = { rows: [], folder: true };
+  p.draw(cx);
+  assert.equal(p.curMode(), "diff");
+  assert.deepEqual(p.modes(), ["diff"]); // no Blame
+  p.act("discard", cx);
+  assert.match(p.flash.text, /not done from here/);
+});
+
+test("the narrow-pane line for side by side is said once in an app run, and only when the key asks for it", async () => {
+  reset({ props: { tab: "t1" }, spaces: [{ id: "s", tabs: [{ id: "t1" }] }] });
+  const a = new GitDiff();
+  a.init({}, cx);
+  a.sayNarrow();
+  assert.match(a.flash.text, /side by side needs a pane/);
+  const b = new GitDiff();
+  b.init({}, cx);
+  b.sayNarrow();
+  assert.equal(b.flash.text, null); // another copy, the same run: not said again
+  // A pane that opens or is resized never says it: only toggleSide calls sayNarrow.
+  const src = (await import("node:fs")).readFileSync(new URL("../mods/gitview-diff/main.js", import.meta.url), "utf8");
+  assert.equal(src.match(/this\.sayNarrow\(\)/g).length, 1);
+});

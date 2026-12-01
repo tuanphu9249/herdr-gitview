@@ -31,10 +31,19 @@ export function fileOrder(status, tree) {
   return listRows(status, { tree }).filter((r) => r.kind === "file");
 }
 
+// A status that finds many untracked files lists each untracked folder as
+// one entry whose path ends in "/" (the engine, past 200 files): a row of its
+// own, with no diff and no discard.
+export const isFolderFile = (file) => file?.kind === "untracked" && String(file.path).endsWith("/");
+
+// The names a path goes through: "a/b.rs" → [a, b.rs]; a folder entry "a/b/"
+// → [a, b].
+const partsOf = (path) => path.replace(/\/$/, "").split("/");
+
 function build(files) {
   const root = { dirs: new Map(), files: [] };
   for (const file of files) {
-    const parts = file.path.split("/");
+    const parts = partsOf(file.path);
     let node = root;
     for (const dir of parts.slice(0, -1)) {
       if (!node.dirs.has(dir)) node.dirs.set(dir, { dirs: new Map(), files: [] });
@@ -72,7 +81,7 @@ function emit(node, section, depth, prefix, collapsed, out) {
 
 // The dir keys a file sits under (to unfold them when it's selected).
 export function parentDirs(row) {
-  const parts = row.file.path.split("/").slice(0, -1);
+  const parts = partsOf(row.file.path).slice(0, -1);
   const out = [];
   for (let i = 1; i <= parts.length; i++) out.push(`d:${row.section.id}:${parts.slice(0, i).join("/")}/`);
   return out;
@@ -88,6 +97,7 @@ function scopeLabel(entry, where) {
   if (where.commit) return `commit ${where.short}`;
   if (entry.section === "committed") return `committed vs ${where.base?.label ?? "base"}`;
   if (entry.section === "branch") return `vs ${where.base?.label ?? "base"}`;
+  if (isFolderFile(entry)) return "untracked folder";
   if (entry.section === "untracked") return "untracked";
   return entry.cached ? "staged" : "uncommitted";
 }

@@ -114,6 +114,106 @@ fn status_groups_like_the_tui_list_and_stage_moves_a_file() {
     assert_eq!(section(&status, "changes"), ["base.txt", "new.txt"]);
 }
 
+/// Untracked files: `many` in `big/`, `few` in `small/`; `src/` is tracked
+/// and has one untracked file.
+fn untracked_fixture(name: &str, many: usize) -> common::TempRepo {
+    let repo = fixture(name);
+    for i in 0..many {
+        write(&repo.dir, &format!("big/f{i}.txt"), "x\n");
+    }
+    write(&repo.dir, "small/a.txt", "a\nb\n");
+    write(&repo.dir, "base.txt", "one\nTWO\n");
+    repo
+}
+
+#[test]
+fn many_untracked_files_are_one_row_per_folder_in_worktree_and_branch_scope() {
+    let repo = untracked_fixture("json-folders", 210);
+    common::git(&repo.dir, &["checkout", "-q", "-b", "feature"]);
+    let status = gv(&repo.dir, &["status"]);
+    assert_eq!(section(&status, "changes"), ["base.txt", "big/", "small/"]);
+    let folder = &status["sections"][0]["files"][1];
+    assert_eq!(folder["kind"], "untracked");
+    assert!(folder["add"].is_null() && folder["del"].is_null());
+    assert!(folder["rev"].is_string());
+
+    let branch = gv(&repo.dir, &["status", "--scope", "branch"]);
+    assert_eq!(section(&branch, "branch"), ["base.txt", "big/", "small/"]);
+}
+
+#[test]
+fn untracked_files_stay_files_up_to_the_limit_and_a_tracked_folder_lists_its_own() {
+    let repo = untracked_fixture("json-folders-few", 190); // 190 + small/a.txt: under 200
+    let status = gv(&repo.dir, &["status"]);
+    let paths = section(&status, "changes");
+    assert_eq!(paths.len(), 192);
+    assert!(paths.contains(&"big/f0.txt") && paths.contains(&"small/a.txt"));
+    assert!(paths.iter().all(|p| !p.ends_with('/')));
+
+    // Over the limit, a folder with a tracked file lists its untracked files
+    // one by one, as `git status` does (only wholly untracked folders fold).
+    for i in 0..15 {
+        write(&repo.dir, &format!("big/g{i}.txt"), "y\n");
+    }
+    write(&repo.dir, "src/new.rs", "fn main() {}\n");
+    common::git(&repo.dir, &["add", "-f", "src/new.rs"]);
+    common::git(&repo.dir, &["commit", "-q", "-m", "src"]);
+    write(&repo.dir, "src/other.rs", "fn x() {}\n");
+    let status = gv(&repo.dir, &["status"]);
+    let paths = section(&status, "changes");
+    assert!(paths.contains(&"big/") && paths.contains(&"small/"));
+    assert!(paths.contains(&"src/other.rs"));
+    assert!(!paths.contains(&"src/"));
+}
+
+#[test]
+fn a_folder_row_stages_with_one_git_add_and_the_rest_are_files_again_under_the_limit() {
+    let repo = untracked_fixture("json-folders-stage", 210);
+    gv(&repo.dir, &["stage", "--", "big/"]);
+    let status = gv(&repo.dir, &["status"]);
+    assert_eq!(section(&status, "staged").len(), 210);
+    // One untracked file is left: a file again, with its line count.
+    assert_eq!(section(&status, "changes"), ["base.txt", "small/a.txt"]);
+    assert_eq!(status["sections"][1]["files"][1]["add"], 2);
+}
+
+/// Past 400 files, a file's rev goes by its size and change time, not its
+/// content (hashing 20,000 files made a status take over 2 s); under it, by
+/// its content: a touch that keeps the content leaves the rev alone.
+#[test]
+fn a_rev_goes_by_content_for_400_files_and_by_size_and_time_past_that() {
+    let repo = fixture("json-revs");
+    for i in 0..450 {
+        write(&repo.dir, &format!("t{i:03}.txt"), "a\n");
+    }
+    // 450 files in the repo's root are listed one by one only when tracked
+    // (a modified file is not an untracked one).
+    common::git(&repo.dir, &["add", "."]);
+    common::git(&repo.dir, &["commit", "-q", "-m", "many"]);
+    for i in 0..450 {
+        write(&repo.dir, &format!("t{i:03}.txt"), "b\n");
+    }
+    let before = gv(&repo.dir, &["status"]);
+    let revs = |v: &Value| -> Vec<String> {
+        v["sections"][0]["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["rev"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let a = revs(&before);
+    assert_eq!(a.len(), 450);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    for i in [0, 449] {
+        write(&repo.dir, &format!("t{i:03}.txt"), "b\n"); // same content, written again
+    }
+    let b = revs(&gv(&repo.dir, &["status"]));
+    assert_eq!(a[0], b[0], "hashed: the same content, the same rev");
+    assert_ne!(a[449], b[449], "stamped: a new change time, a new rev");
+    assert_eq!(a[1..449], b[1..449]);
+}
+
 #[test]
 fn diff_rows_carry_markers_numbers_and_the_tui_colors() {
     let repo = fixture("json-diff");

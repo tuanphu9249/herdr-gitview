@@ -12,7 +12,7 @@ import { previewKind } from "./preview.js";
 // - a deleted file: as HEAD has it (the working tree has nothing);
 // - anything else: the working tree's file, its uncommitted lines marked.
 export function blameSpec(view) {
-  if (!view || previewKind(view) === "image") return null;
+  if (!view || previewKind(view) === "image" || view.path.endsWith("/")) return null; // (an untracked folder: no lines)
   if (view.commit) return { rev: view.commit, path: view.path };
   if (view.section === "committed") return { rev: view.head ?? "HEAD", path: view.path };
   if (view.kind === "deleted") return { rev: "HEAD", path: view.orig ?? view.path };

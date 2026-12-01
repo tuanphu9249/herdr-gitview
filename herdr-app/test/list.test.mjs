@@ -112,3 +112,38 @@ test("a repo with no base other than itself opens in the Uncommitted view for a 
   v.adoptView();
   assert.equal(v.viewId, "branch");
 });
+
+// ---- untracked folder entries: stage whole, never discard ----
+
+function withFolder() {
+  const { v, work, flashed, cx } = list(["a.rs"]);
+  work.status = { sections: [{ id: "changes", title: "Changes", cached: false, files: [f("a.rs"), { path: "big/", kind: "untracked", letter: "U", add: null, del: null, rev: "r" }] }] };
+  work.rebuild(false);
+  const acts = [];
+  Object.assign(v, { viewId: "uncommitted", act: (...a) => acts.push(a), tr: { line() {} } });
+  return { v, work, flashed, cx, acts };
+}
+
+test("x on an untracked folder entry says it is not done from here and asks nothing", () => {
+  const { v, work, flashed, cx, acts } = withFolder();
+  work.select(work.find("big/"));
+  v.rowAction("discard", null, cx);
+  assert.match(flashed.at(-1), /discarding a whole untracked folder is not done from here/);
+  assert.equal(world.shared["gitview.discards"], undefined);
+  assert.deepEqual(acts, []);
+});
+
+test("s on an untracked folder entry stages it whole: one git add of the folder", () => {
+  const { v, work, cx, acts } = withFolder();
+  work.select(work.find("big/"));
+  v.rowAction("stage", null, cx);
+  assert.deepEqual(acts[0][0], ["stage", "--section", "changes", "--", "big/"]);
+});
+
+test("a discard of the whole section leaves the untracked folder entries out and says so", () => {
+  const { v, work, cx, acts } = withFolder();
+  v.rowAction("discard", work.rows.find((r) => r.kind === "header"), cx);
+  const asked = Object.values(world.shared["gitview.discards"])[0];
+  assert.deepEqual(asked.payload.paths, ["a.rs"]);
+  assert.deepEqual(acts, []);
+});

@@ -54,8 +54,9 @@ function emptyWhy(v, list) {
 // A list of file rows (the changed files or a commit's).
 function filesBody(v, t, focused, list) {
   const rows = list?.rows ?? [];
-  if (!rows.length) return empty(t, v.error ?? (list ? emptyWhy(v, list) : v.loads.busy() ? "Loading changes…" : "No folder"));
-  v.scroll.measure(padded(rows.map(rowSize)));
+  // (No loading text for a load that ends in a moment: the spinner's delay.)
+  if (!rows.length) return empty(t, v.error ?? (list ? emptyWhy(v, list) : v.loads.busy() ? (v.loads.shown() ? "Loading changes…" : "") : "No folder"));
+  v.scroll.measureFor(rows, () => padded(rows.map(rowSize)));
   const ctx = {
     t, selected: list.row()?.key, hover: v.hover, focused, tree: list.tree, inNvim: (row) => v.handedOff(row),
     // Viewed marks are the changed files' (not a commit's from the history).

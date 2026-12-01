@@ -19,7 +19,7 @@ import { v_flex, InputState, ScrollHandle, TextareaState } from "gpui-base";
 import { checking, exec, focused, home, notify, panes, props, settings, shared, spaces, theme, writeTextFile } from "herdr";
 import { Tracer, event, run } from "./telemetry.js";
 import { endTerminal, gv, labelled, message, onArgs } from "./engine.js";
-import { diffArgs, isDark, sameFile, sameShown } from "./model.js";
+import { diffArgs, isDark, isFolderFile, sameFile, sameShown } from "./model.js";
 import { allowed, confirmAsk, confirmDiscard, engineSection, sendNotes, takeConfirmed, takeDiscard } from "./actions.js";
 import { answer, askIn, basePick, cursorIn, handoffIn, hideViewed, setBasePick, setHideViewed, setIgnoredDirs, setViewedMarks, handoffs, liveView, notesKey, notesOf, setHandoff, setTreeMode, setView, treeMode, viewedMarks, viewedSeq, viewIn } from "./shared.js";
 import { diffPane, panelDiffPanes, panelState, herdrNvimPanes } from "./layout.js";
@@ -45,16 +45,25 @@ import { REVIEW_ID, baseRefs, closeSteps, noteViews, readPlan, viewPlan } from "
 import { newReview, patchReview, removeComment, reviewIn, reviewOn, setReview } from "./reviewstore.js";
 import { createReviewClient } from "./reviewclient.js";
 import { LEASE_MS, ReviewSession } from "./reviewsession.js";
-import { reviewBar, reviewForm } from "./reviewbar.js";
+import { LOADING_MS, reviewBar, reviewForm } from "./reviewbar.js";
 import { noteItems, removePlainNote } from "./notesview.js";
 
 // exec gives up on a program after 30 s: a commit that took that long may
 // still be running (a slow hook) or have finished.
 const EXEC_LIMIT_MS = 29000;
 
+// What discard says to an untracked folder entry (the engine lists one past
+// 200 untracked files).
+const FOLDER_DISCARD = "discarding a whole untracked folder is not done from here";
+
 // How long a repo with no base other than itself stays in the fallback view
 // before the default is tried again.
 const AUTO_VIEW_MS = 60000;
+
+// Refreshes start at least this far apart (Loads.latest `gap`) when asks keep
+// coming; and this many lists (repo and view) are kept to draw at once.
+const REFRESH_GAP_MS = 300;
+const KEPT_LISTS = 8;
 
 export default class GitList extends View {
   init(_props, cx) {
@@ -135,6 +144,7 @@ export default class GitList extends View {
     this.resolved = null; // {key, r}: the picked base as resolved last (bases.js resolveBase)
     this.folds = {}; // view id → Set of the sections folded in it (a click on a header)
     this.work = null; // FileList: the changed files
+    this.lists = new Map(); // repo and view key → its last FileList (showKept)
     this.commitFiles = null; // FileList: a commit's files (history)
     this.history = new History(false);
     this.logAll = false; // the history shows every branch (`a`), kept for the next time
@@ -339,6 +349,7 @@ export default class GitList extends View {
       return answer(tab, a.seq);
     }
     if (!["stage", "unstage", "discard"].includes(a.op) || !v || v.commit) return answer(tab, a.seq);
+    if (a.op === "discard" && v.path.endsWith("/")) return answer(tab, a.seq, FOLDER_DISCARD);
     this.act([a.op, "--section", engineSection(v.section), "--", v.path], { root: v.root, on: v.on }, cx, { tab, seq: a.seq });
     if (a.op === "discard") this.confirmClosing(); // the pane's confirm
   }
@@ -595,14 +606,19 @@ export default class GitList extends View {
       this.error = "No folder";
       return;
     }
+    this.showKept(cx);
     this.loads.latest(cx, "status", async (cx, current) => {
       const started = Date.now();
       this.statusAt = started;
       const ctx = this.ctx;
       const old = this.work;
       let status;
+      // What the first calls answered: drawn at once, the rest fills in.
+      const early = (part) => {
+        if (current() && ctx.key === this.ctx.key) this.showStatus(ctx, part, cx, { started, final: false });
+      };
       try {
-        status = await this.loadStatus(ctx, old, poll);
+        status = await this.loadStatus(ctx, old, poll, early);
       } catch (e) {
         if (current() && ctx.key === this.ctx.key) {
           const m = message(e);
@@ -617,12 +633,40 @@ export default class GitList extends View {
         return;
       }
       if (!current() || ctx.key !== this.ctx.key) return;
-      this.roots.set(`${ctx.on ?? ""}:${ctx.cwd}`, status.root);
-      if (status.ignore_submodules) this.noSubmodules.add(JSON.stringify([status.root, ctx.on ?? null, this.viewId]));
-      // The key by repo from now on (the same list for this folder).
-      ctx.key = this.ctx.key = JSON.stringify([status.root, ctx.on ?? null, this.viewId]);
-      const where = { root: status.root, on: ctx.on ?? null, base: status.base ?? null };
-      const same = old && old.where.root === where.root && old.where.on === where.on && old.status.scope === status.scope;
+      // The reply the list already shows: nothing to rebuild, nothing to draw.
+      return this.showStatus(ctx, status, cx, { started, final: true });
+    }, { quiet, gap: REFRESH_GAP_MS });
+  }
+
+  // The last lists shown, by repo and view: a repo the panel showed before
+  // draws its last list at once, and the refresh fills in behind it.
+  showKept(cx) {
+    const key = this.ctx.key;
+    const kept = this.lists.get(key);
+    if (!kept || this.work === kept || this.loadedKey === key) return;
+    this.work = kept;
+    this.loadedKey = key;
+    this.error = null;
+    this.commitFiles = null;
+    this.setMode("files", cx);
+    this.followSelection();
+  }
+
+  // A status of this repo and view, whole or the part the first calls gave:
+  // the list takes it, and what follows a status follows. False when the
+  // reply is the one shown already (the load then asks for no redraw).
+  showStatus(ctx, status, cx, { started, final }) {
+    const old = this.work;
+    this.roots.set(`${ctx.on ?? ""}:${ctx.cwd}`, status.root);
+    if (status.ignore_submodules) this.noSubmodules.add(JSON.stringify([status.root, ctx.on ?? null, this.viewId]));
+    // The key by repo from now on (the same list for this folder).
+    ctx.key = this.ctx.key = JSON.stringify([status.root, ctx.on ?? null, this.viewId]);
+    const where = { root: status.root, on: ctx.on ?? null, base: status.base ?? null };
+    const same = old && old.where.root === where.root && old.where.on === where.on && old.status.scope === status.scope;
+    const unchanged = Boolean(same && final && old.sig && old.sig === status.sig && this.loadedKey === ctx.key && !this.error);
+    if (unchanged) {
+      this.statusAt = started;
+    } else {
       if (same) old.update(status, where);
       else {
         this.work = new FileList(status, where, (this.folds[this.viewId] ??= new Set()), this.lens);
@@ -630,35 +674,45 @@ export default class GitList extends View {
         this.commitFiles = null;
         this.setMode("files", cx);
       }
+      this.work.sig = final ? status.sig : null; // a part is never "the last reply"
       this.error = null;
       this.loadedKey = ctx.key;
-      if (!ctx.on) setIgnoredDirs(status.root, status.ignored_dirs ?? []);
-      if (!ctx.on) {
-        watch(this.watcher, status.root, cx, (cx, paths) => {
-          if (!this.place.shown()) return false; // followed once it shows
-          if (!this.ownBatch(paths)) this.refresh(cx, { quiet: true, why: `watch ${JSON.stringify(paths).slice(0, 200)}` });
-        });
-      }
-      else this.watcher.root = null; // a local repo's watch ends
-      this.followSelection();
-      // A review of the last commit: its files, not the working tree's.
-      if (this.reviewCommit && this.mode === "files") {
-        const commit = this.reviewCommit;
-        this.reviewCommit = null;
-        this.openReviewCommit(commit, cx);
-      }
-      // cmd-g's tab: its pane came with it, so its first file shows at once.
-      else if (this.place.showsFirstFile && this.mode === "files" && !liveView(viewIn(this.tab()))) {
-        const first = this.work.shownFile();
-        if (first) this.select(first, cx, { open: false, browse: false });
-      }
-      // The pane's s/u/x: answered once the status after it is shown.
-      if (this.toAnswer && started >= this.toAnswer.after) {
-        answer(this.toAnswer.tab, this.toAnswer.seq);
-        this.toAnswer = null;
-      }
-      knowEditor(where.root, where.on, cx);
-    }, { quiet });
+      this.keep(ctx.key);
+    }
+    if (!ctx.on) setIgnoredDirs(status.root, status.ignored_dirs ?? []);
+    if (!ctx.on) {
+      watch(this.watcher, status.root, cx, (cx, paths) => {
+        if (!this.place.shown()) return false; // followed once it shows
+        if (!this.ownBatch(paths)) this.refresh(cx, { quiet: true, why: `watch ${JSON.stringify(paths).slice(0, 200)}` });
+      });
+    }
+    else this.watcher.root = null; // a local repo's watch ends
+    if (!unchanged) this.followSelection();
+    // A review of the last commit: its files, not the working tree's.
+    if (this.reviewCommit && this.mode === "files") {
+      const commit = this.reviewCommit;
+      this.reviewCommit = null;
+      this.openReviewCommit(commit, cx);
+    }
+    // cmd-g's tab: its pane came with it, so its first file shows at once.
+    else if (this.place.showsFirstFile && this.mode === "files" && !liveView(viewIn(this.tab()))) {
+      const first = this.work.shownFile();
+      if (first) this.select(first, cx, { open: false, browse: false });
+    }
+    // The pane's s/u/x: answered once the status after it is shown.
+    if (final && this.toAnswer && started >= this.toAnswer.after) {
+      answer(this.toAnswer.tab, this.toAnswer.seq);
+      this.toAnswer = null;
+    }
+    if (final) knowEditor(where.root, where.on, cx);
+    return unchanged ? false : undefined;
+  }
+
+  // The list is the last one of its repo and view.
+  keep(key) {
+    this.lists.delete(key);
+    this.lists.set(key, this.work);
+    for (const old of [...this.lists.keys()].slice(0, Math.max(0, this.lists.size - KEPT_LISTS))) this.lists.delete(old);
   }
 
   // One status of the shown view. In a view that is against a base, with a
@@ -988,6 +1042,7 @@ export default class GitList extends View {
   edit(row, cx) {
     if (this.handedOff(row)) return this.bringBack(row, cx);
     if (row.file.kind === "deleted") return this.flash.set(`${row.file.path} is deleted`);
+    if (isFolderFile(row.file)) return this.flash.set(`${row.file.path} is an untracked folder: nothing to open`);
     const tab = this.tab();
     const list = this.list();
     const space = this.ctx?.space;
@@ -1013,10 +1068,15 @@ export default class GitList extends View {
     if (!row || !MODES[this.mode].actsOnWork || !this.viewDef().actsOnWork) return;
     const section = engineSection(row.section.id);
     if (!allowed(op, row.section.id)) return this.flash.set(`can't ${op} in ${row.section.title}`);
-    const paths = list.filesOf(row);
-    if (!paths.length) return;
-    if (op !== "discard") return this.act([op, "--section", section, "--", ...paths], list.where, cx);
-    const what = row.kind === "header" ? `All ${paths.length} changed files` : row.kind === "dir" ? `All ${paths.length} changed files in ${row.path}` : row.file.path;
+    const listed = list.filesOf(row);
+    if (!listed.length) return;
+    if (op !== "discard") return this.act([op, "--section", section, "--", ...listed], list.where, cx);
+    // An untracked folder entry is never discarded from here: the other
+    // files of a header or a folder are.
+    const paths = listed.filter((p) => !p.endsWith("/"));
+    if (!paths.length) return this.flash.set(FOLDER_DISCARD);
+    const left = paths.length < listed.length ? ` (untracked folders stay)` : "";
+    const what = row.kind === "header" ? `All ${paths.length} changed files${left}` : row.kind === "dir" ? `All ${paths.length} changed files in ${row.path}${left}` : row.file.path;
     confirmDiscard("gitview", what, { where: list.where, paths, section });
   }
 
@@ -1437,7 +1497,10 @@ export default class GitList extends View {
     cx.timer.every(LEASE_MS, (cx) => { this.review?.tick().then(() => cx.notify()); });
     // The launcher pane closes right after it opened this list, and the app drops an exec that runs while a mod
     // pane closes (RECIPE.md "Watch out"): the first look waits for that, so it is not the one dropped.
-    cx.spawn(async (cx) => { await cx.sleep(400); await this.review.start(); cx.notify(); });
+    // A tab built in the background (`settled`: its launcher pane closed before anything ran) needs no wait.
+    cx.spawn(async (cx) => { await cx.sleep(r.settled ? 0 : 400); await this.review.start(); cx.notify(); });
+    // The bar's loading line shows after a moment, not at once: a redraw for it.
+    cx.spawn(async (cx) => { await cx.sleep(LOADING_MS + 20); cx.notify(); });
     if (!this.reviewPlan.base) return false;
     // The Committed view against the review's target: the ref git names (the
     // local branch, else the remote one) becomes the review's own base, which

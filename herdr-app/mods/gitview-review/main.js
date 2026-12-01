@@ -19,6 +19,7 @@ import { newReview, reviewIn, setReview } from "./reviewstore.js";
 import { layoutProps, ownPane, refusal } from "./launch.js";
 
 const LIST_PERCENT = 29;
+const LINE_AFTER_MS = 300;
 
 // Waits until `test()` holds (`tries` looks, `ms` apart).
 async function until(cx, test, tries, ms) {
@@ -31,6 +32,9 @@ export default class GitviewReview extends View {
     const p = launchProps(props?.() ?? given);
     this.line = p ? "Opening the review…" : "This tab was opened without a review. Start one with /review.";
     this.failed = !p;
+    // The line shows after a moment, not at once: it would flash.
+    this.bornAt = Date.now();
+    cx.spawn(async (cx) => { await cx.sleep(LINE_AFTER_MS + 20); cx.notify(); });
     if (!p || checking()) return; // `herdr-app check` runs init for real: start no process
     cx.spawn(async (cx) => {
       try {
@@ -90,6 +94,6 @@ export default class GitviewReview extends View {
       .text_size(13)
       .text_color(this.failed ? t.blocked : t.muted)
       .font_family(settings().ui_font ?? "Geist")
-      .child(div().px(24).child(this.line));
+      .child(div().px(24).child(this.failed || Date.now() - this.bornAt >= LINE_AFTER_MS ? this.line : ""));
   }
 }

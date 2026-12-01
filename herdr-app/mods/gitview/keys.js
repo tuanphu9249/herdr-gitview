@@ -72,6 +72,8 @@ export function runCommand(view, command, cx) {
   // cmd-shift-g hides the panel in that space (placement.js hiddenBy).
   else if (what === "hidden") {
     if (view.cycle) view.onEdge(view.cycle.hiddenBy(arg), cx);
+  } else if (what === "reveal") {
+    if (view.cycle && /^[A-Za-z0-9_-]{1,64}$/.test(arg)) view.cycle.reveal(arg, cx);
   } else if (command === "focus:panel") {
     if (view.cycle) view.focusList(cx);
   } else if (what === "discard") view.discardConfirmed(command, cx);

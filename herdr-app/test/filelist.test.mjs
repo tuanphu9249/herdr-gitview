@@ -160,3 +160,54 @@ test("J from the diff pane goes on into a folded section and opens it", () => {
   assert.equal(next.key, "changes:c.rs");
   assert.ok(l.rows.includes(next));
 });
+
+// ---- untracked folder entries (the engine lists one past 200 untracked files) ----
+
+const folder = (path) => ({ path, kind: "untracked", letter: "U", add: null, del: null, rev: `rev-${path}` });
+
+test("an untracked folder entry is one row, flat or in a tree, with its own scope and no counts", () => {
+  const st = { sections: [{ id: "changes", title: "Changes", files: [f("a.rs"), folder("x/big/"), folder("docs/")] }] };
+  const flat = list(st);
+  assert.deepEqual(flat.rows.filter((r) => r.kind === "file").map((r) => r.file.path), ["a.rs", "x/big/", "docs/"]);
+  const tree = list(st, true);
+  // x/ is a folder row holding the entry "x/big/"; docs/ is an entry at the top.
+  assert.deepEqual(tree.rows.filter((r) => r.kind !== "header").map((r) => [r.kind, r.kind === "dir" ? r.path : r.file.path, r.depth]), [["dir", "x/", 0], ["file", "x/big/", 1], ["file", "a.rs", 0], ["file", "docs/", 0]]);
+  const v = tree.viewFor(tree.find("x/big/"));
+  assert.equal(v.scope, "untracked folder");
+  assert.equal(v.path, "x/big/");
+  // Opening it in the tree unfolds only x/ (not a folder "x/big/" that isn't there).
+  tree.toggleFold(tree.find("x/"));
+  assert.equal(tree.findFile("x/big/", "changes").file.path, "x/big/");
+});
+
+test("a selected folder entry stays selected after a new status, and J/K step over it", () => {
+  const l = list({ sections: [{ id: "changes", title: "Changes", files: [f("a.rs"), folder("big/")] }] });
+  l.select(l.find("big/"));
+  l.update({ sections: [{ id: "changes", title: "Changes", files: [f("a.rs"), f("b.rs"), folder("big/")] }] }, WHERE);
+  assert.equal(sel(l), "changes:big/");
+  assert.equal(l.step(-1).key, "changes:b.rs");
+});
+
+// ---- what a draw reads is worked out when the rows change ----
+
+test("the counts, the totals and the selected row come from the last rebuild, not from a pass over the rows", () => {
+  const files = Array.from({ length: 5000 }, (_, i) => f(`d${i % 50}/f${i}.rs`));
+  const l = new FileList({ sections: [{ id: "changes", title: "Changes", files }] }, WHERE, new Set(), { query: "", hide: false, marks: new Map() });
+  l.rebuild(false);
+  l.select(l.find("d7/f7.rs"));
+  assert.equal(l.files(), 5000);
+  assert.deepEqual(l.totals(), { add: 5000, del: 5000 });
+  assert.equal(l.row().file.path, "d7/f7.rs");
+  assert.equal(l.selectedIndex(), l.rows.indexOf(l.row()));
+  assert.equal(l.index(l.row()), l.selectedIndex());
+  // A hot path: many reads cost no scan (this would take seconds if each walked 5000 rows).
+  const t0 = Date.now();
+  for (let i = 0; i < 20000; i++) { l.row(); l.files(); l.totals(); l.index(l.rows[4000]); }
+  assert.ok(Date.now() - t0 < 500, `${Date.now() - t0} ms`);
+  // The filter changes the counts and the rows together.
+  l.lens.query = "f7.rs";
+  l.relens();
+  assert.equal(l.files(), 1);
+  assert.deepEqual(l.totals(), { add: 1, del: 1 });
+  assert.equal(l.selectedIndex(), 1);
+});

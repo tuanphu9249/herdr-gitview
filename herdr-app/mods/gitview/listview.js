@@ -7,6 +7,7 @@ import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { opsFor } from "./actions.js";
 import { icon, iconButton, letter, lineCounts, pathLabel } from "./chrome.js";
+import { isFolderFile } from "./model.js";
 
 export const ROW = 28;
 const HEADER = 28;
@@ -20,11 +21,15 @@ const ACTION = {
   discard: { icon: "undo", tip: "Discard changes" },
 };
 
+// An untracked folder entry is staged whole; it is never discarded from the
+// list (a folder of 20,000 files).
+const opsOf = (row) => opsFor(row.section.id).filter((a) => !(a === "discard" && row.kind === "file" && isFolderFile(row.file)));
+
 function actions(t, row, what, ctx) {
   return h_flex()
     .flex_none()
     .gap(1)
-    .children(opsFor(row.section.id).map((a) => iconButton(t, `${a}-${row.key}`, ACTION[a].icon, ACTION[a].tip + what, (cx) => ctx.onAction(a, row, cx))));
+    .children(opsOf(row).map((a) => iconButton(t, `${a}-${row.key}`, ACTION[a].icon, ACTION[a].tip + what, (cx) => ctx.onAction(a, row, cx))));
 }
 
 // The viewed mark's place at a file row's right end: the check when it is on,
@@ -44,7 +49,7 @@ export function renderRow(row, ctx) {
   const { t } = ctx;
   const on = row.key === ctx.selected;
   const hot = row.key === ctx.hover;
-  const tools = (hot || on) && opsFor(row.section.id).length > 0;
+  const tools = (hot || on) && opsOf(row).length > 0;
   if (row.kind === "header") {
     return h_flex()
       .id(row.key)
@@ -96,7 +101,8 @@ export function renderRow(row, ctx) {
     .child(dim(letter(t, f.letter)))
     .child(dim(pathLabel(t, f.path, { folder: !ctx.tree })))
     .when(Boolean(ctx.inNvim?.(row)), (e) => e.child(div().flex_none().px(5).rounded(5).border_1().border_color(t.border).text_size(10).text_color(t.muted).child("in nvim")))
-    .when(!tools, (e) => e.children(lineCounts(t, f.add, f.del).map(dim)))
+    .when(!tools && isFolderFile(f), (e) => e.child(div().flex_none().text_size(11).text_color(t.dim).child("untracked folder")))
+    .when(!tools && !isFolderFile(f), (e) => e.children(lineCounts(t, f.add, f.del).map(dim)))
     .when(tools, (e) => e.child(actions(t, row, "", ctx)))
     .when(marks, (e) => e.child(viewedMark(t, row, viewed, hot || on, ctx)));
 }

@@ -84,7 +84,16 @@ line you're on. You never leave Herdr.
   header shows the totals of the merge-base to the working tree. Stage,
   unstage, discard and commit work as in Uncommitted; the Committed rows are
   read only. A section with no file is not shown. It is the default when the
-  branch has a base other than itself; otherwise Uncommitted is.
+  branch has a base other than itself and HEAD is ahead of it; otherwise
+  Uncommitted is (on `master` with `origin/master` at the same commit, there
+  is nothing committed to show).
+- **Big untracked folders** (this fork) - past 200 untracked files, each
+  untracked folder is one row ("untracked folder"), as `git status` shows it,
+  not one row per file. The row stages as a whole (`s`). It has no diff, and
+  discard refuses it. A folder that has a tracked file keeps listing its
+  untracked files. Past 400 changed files a status stamps the files by size
+  and change time (not by content) and counts the lines of 300 untracked files
+  at most.
 - **Viewed marks** (this fork) - `e`, or the check at the end of a file row,
   marks the file viewed. Viewed rows are dimmed and the list says "3 of 12
   viewed". `E` hides the viewed files. A mark belongs to the repo, branch,

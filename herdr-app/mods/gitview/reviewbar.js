@@ -8,6 +8,9 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex, Textarea } from "gpui-base";
 import { pill } from "./chrome.js";
 
+// A load that lasts less than this shows no text: nothing flashes for a moment.
+export const LOADING_MS = 300;
+
 // A text button; `primary`: the filled one.
 function button(t, id, text, { primary = false, busy = false, onPress }) {
   return div()
@@ -63,7 +66,7 @@ export function reviewBar(t, v, rec) {
   const count = (rec.comments ?? []).length;
   const bar = base
     .h(36)
-    .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(rec.phase === "loading" ? "Loading the review…" : `${who}${title}`))
+    .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(rec.phase !== "loading" ? `${who}${title}` : Date.now() - (rec.opened ?? 0) >= LOADING_MS ? "Loading the review…" : ""))
     .when(count > 0, (e) => e.child(pill(t, `${count} note${count === 1 ? "" : "s"}`, { accent: true, id: "gitview-review-notes", onPress: (cx) => v.openReviewNotes(cx) })))
     .child(button(t, "gitview-review-submit", "Submit", { primary: true, busy: rec.phase !== "ready", onPress: (cx) => { v.focusHere(cx); v.reviewSubmit(cx); cx.notify(); } }))
     .child(button(t, "gitview-review-dismiss", "Dismiss", { onPress: (cx) => { v.focusHere(cx); v.reviewDismiss(cx); cx.notify(); } }));

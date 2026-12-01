@@ -64,8 +64,10 @@ export const spinner = (t, on = true) =>
 // name, both ending in "…". `folder: false` shows the name only; `grow:
 // false` takes only the width it needs (something follows it).
 export function pathLabel(t, path, { folder = true, bold = false, size, grow = true } = {}) {
-  const parts = path.split("/");
-  const name = parts.pop();
+  // An untracked folder's path ends in "/": its name keeps it.
+  const dir = path.endsWith("/");
+  const parts = (dir ? path.slice(0, -1) : path).split("/");
+  const name = parts.pop() + (dir ? "/" : "");
   return h_flex()
     .when(grow, (e) => e.flex_1())
     .when(!grow, (e) => e.flex_shrink(1))

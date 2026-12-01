@@ -344,6 +344,13 @@ of it out and brings back the stock Changes panel.
 - The Changes button shows the shown space's changes; a click opens one diff
   pane beside the panel, and j/k, clicks and J/K reuse it, each move showing
   its diff.
+- A repo with many untracked files (past 200) lists each untracked folder
+  as one row that stages whole, has no diff and is never discarded from the
+  list.
+- A review opens in its final layout: `local-review` builds the tab while it
+  is not shown (diff pane, list at 29 %), and the gitview panel selects it in
+  the turn it steps aside (`gitview.reveal:<tab>`); text that has not been
+  needed for 300 ms is not drawn.
 - The Since view lists Committed, Staged, Changes and Untracked; each row
   opens its own comparison; `e` marks viewed and a changed file loses its
   mark; `/` narrows the list; `|` and `w` change the diff's layout and

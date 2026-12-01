@@ -58,6 +58,12 @@
 //!   at `--head`; when it moved (or `--head` is missing), the base is
 //!   resolved again.
 //!   - FILE is `{path, orig, kind, letter, add, del, rev}`.
+//!   - Past 200 untracked files, each untracked folder is one FILE whose
+//!     `path` ends in `/` (`kind: "untracked"`, no `add` or `del`), as `git
+//!     status --untracked-files=normal` lists it; a folder with a tracked
+//!     file keeps listing its untracked files one by one. Under 200, every
+//!     file is listed. `stage` takes the folder as one path; it has no diff.
+//!     In branch scope the same, from `git ls-files --others --directory`.
 //!   - `rev` (16 hex digits, opaque) moves when anything the file's diffs
 //!     are made of may have. In worktree scope: what git status says of it
 //!     (XY, modes, HEAD and index object ids, a rename's source), plus the

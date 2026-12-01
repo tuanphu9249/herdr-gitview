@@ -26,8 +26,18 @@ export class Scroller {
     this.dragging = null;
   }
 
+  // The heights of what `source` holds, measured once for that object: a
+  // long list is not measured again on every draw (`sizes()` is not called
+  // while `source` is the one measured last).
+  measureFor(source, sizes) {
+    if (this.source === source && this.sizes) return;
+    this.measure(sizes());
+    this.source = source;
+  }
+
   // Item heights.
   measure(list) {
+    this.source = null;
     const offsets = new Array(list.length + 1);
     offsets[0] = 0;
     for (let i = 0; i < list.length; i++) offsets[i + 1] = offsets[i] + list[i];

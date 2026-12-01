@@ -75,6 +75,10 @@ export function location(keep) {
   // it): the place stays.
   const nvim = pane?.terminal && herdrNvimPanes(f.tab).some((p) => p.pane === pane.pane);
   if (keep && keep.tab === f?.tab && ((pane && !pane.terminal) || nvim || (!f?.pane && !f?.terminal))) return keep;
+  // Another tab whose pane is a mod (a document review, a viewer): no folder of
+  // its own, so the panel keeps the repo it had instead of showing the space's
+  // folder for a moment. The tab is the new one.
+  if (keep && pane && !pane.terminal && f?.tab) return { ...keep, tab: f.tab, space: space?.id ?? keep.space };
   return {
     cwd: pane?.cwd || f?.cwd || space?.folder || null,
     on,

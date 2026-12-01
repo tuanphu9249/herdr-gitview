@@ -65,30 +65,37 @@ export class Loads {
   }
 
   // `what` names it in the log; `quiet`: never shows the spinner (a poll, a
-  // reload of what's shown).
+  // reload of what's shown). A quiet load whose `work` returns `false` found
+  // nothing new: it asks for no redraw.
   run(cx, what, work, { quiet = false } = {}) {
     const id = ++this.seq;
     this.running.set(id, { what, at: Date.now(), quiet });
     if (!quiet) cx.spawn(async (cx) => { await cx.sleep(SPIN_MS + 10); if (this.running.has(id)) cx.notify(); });
     cx.spawn(async (cx) => {
+      let unchanged = false;
       try {
-        await work(cx);
+        const result = await work(cx);
+        unchanged = quiet && result === false;
       } catch (e) {
         this.onError?.(message(e));
       } finally {
         this.running.delete(id);
         if (!this.busy()) this.waiters.splice(0).forEach((resolve) => resolve());
-        cx.notify();
+        if (!unchanged) cx.notify();
       }
     });
   }
 
   // The newest `work` named `what`, one run at a time: asked again while
   // one runs, it runs once more afterwards (the last ask's work; the ones
-  // between are dropped). `work(cx, current)`: `current()` turns false once
-  // a later run started (after a lost one), so an older reply is ignored,
-  // never written over a newer one.
-  latest(cx, what, work, { quiet = false } = {}) {
+  // between are dropped), so never more than one waits. `work(cx, current)`:
+  // `current()` turns false once a later run started (after a lost one), so
+  // an older reply is ignored, never written over a newer one.
+  // `gap` (ms): the one that waits starts no sooner than that after the last
+  // began (a folder watch that fires many times a second, while an agent
+  // writes, is a few loads a second, not a load after every load). The wait
+  // is not a load: commands don't wait for it.
+  latest(cx, what, work, { quiet = false, gap = 0 } = {}) {
     let slot = this.slots.get(what);
     if (!slot) this.slots.set(what, (slot = { started: 0, at: 0, next: null }));
     if (slot.at && Date.now() - slot.at < LOST_MS) {
@@ -98,16 +105,30 @@ export class Loads {
       return;
     }
     const seq = ++slot.started;
-    slot.at = Date.now();
+    const began = Date.now();
+    slot.at = began;
     slot.next = null;
     slot.work = work;
+    slot.gap = gap;
     this.run(cx, what, async (cx) => {
       try {
-        await work(cx, () => slot.started === seq);
+        return await work(cx, () => slot.started === seq);
       } finally {
         if (slot.started === seq) {
-          slot.at = 0;
-          if (slot.next) this.latest(cx, what, slot.next, { quiet: slot.nextQuiet ?? false });
+          const wait = slot.next ? gap - (Date.now() - began) : 0;
+          if (wait > 0) {
+            // Busy still (asks replace `next`), but not a load.
+            slot.at = Date.now();
+            cx.spawn(async (cx) => {
+              await cx.sleep(wait);
+              if (slot.started !== seq) return; // revived meanwhile
+              slot.at = 0;
+              if (slot.next) this.latest(cx, what, slot.next, { quiet: slot.nextQuiet ?? false, gap });
+            });
+          } else {
+            slot.at = 0;
+            if (slot.next) this.latest(cx, what, slot.next, { quiet: slot.nextQuiet ?? false, gap });
+          }
         }
       }
     }, { quiet });
@@ -324,7 +345,8 @@ export function commandLoop(cx, { loads, before, handle, flash, name, tr = trace
       const command = queue.shift();
       try {
         // Focus doesn't wait for loads: the keys must arrive with it.
-        if (command === "focus" || command.startsWith("focus:")) {
+        // (`reveal:` shows a tab that is ready: it waits for nothing either.)
+        if (command === "focus" || command.startsWith("focus:") || command.startsWith("reveal:")) {
           tr.line("input", { command });
           handle(command, cx);
           cx.notify();

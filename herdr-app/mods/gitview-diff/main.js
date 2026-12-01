@@ -21,7 +21,7 @@ import { v_flex, TextareaState } from "gpui-base";
 import { focused, props, setShared, settings, shared, spaces, theme } from "herdr";
 import { Tracer, run } from "./telemetry.js";
 import { gv, message } from "./engine.js";
-import { baseSection, diffArgs, isDark, sameFile, sameShown } from "./model.js";
+import { baseSection, diffArgs, isDark, isFolderFile, sameFile, sameShown } from "./model.js";
 import { allowed, confirmDiscard, sendNotes, takeDiscard } from "./actions.js";
 import { addNote, answerIn, ask, blameOn, cursorIn, diffSide, diffWs, liveView, notesKey, notesOf, previewOff, removeNotes, setBlameOn, setCursor, setDiffSide, setDiffWs, setPreviewOff, viewIn } from "./shared.js";
 import { diffPane } from "./layout.js";
@@ -91,6 +91,12 @@ const NOTE_KEYS = [{ caps: ["enter"], label: "save the note", rank: 1, on: {} },
 // base's diff (the Branch and Committed views).
 const noteSide = (v) => (!v || v.commit || baseSection(v.section) ? null : Boolean(v.cached));
 
+// A pane with no file says so only after this long (ms).
+const EMPTY_AFTER_MS = 300;
+
+// The "side by side needs a wider pane" line was said in this app run (all copies).
+let toldNarrow = false;
+
 const OLD_ENGINE = "the Committed view needs a newer herdr-gitview binary (its diff can't end at HEAD): run herdr-app/install.sh";
 const OLD_ENGINE_WS = "hiding whitespace changes needs a newer herdr-gitview binary: run herdr-app/install.sh";
 
@@ -107,6 +113,10 @@ export default class GitDiff extends View {
     this.composer = TextareaState.new({ placeholder: "Note for the agent", rows: 3 });
     this.composer.on("submit", (_e, cx) => this.saveNote(this.composer.value(), cx));
     this.view = null; // what's shown (a view from the list), null: nothing
+    // "No file selected" shows after a moment, not at once: a pane that opens
+    // with its list gets its first file in a few frames, and the line would flash.
+    this.bornAt = Date.now();
+    cx.spawn(async (cx) => { await cx.sleep(EMPTY_AFTER_MS + 20); cx.notify(); });
     this.reviewAdopted = 0; // the review's `adopted`, as last seen (reviewsession.js)
     this.seq = 0; // the stored view's seq and showing, as last seen
     this.showing = 0;
@@ -503,6 +513,14 @@ export default class GitDiff extends View {
       const { keep, line } = this.asked ?? { keep: true, line: null };
       this.asked = null;
       if (!view) return;
+      // An untracked folder has no diff: nothing to ask, one line to say so.
+      if (isFolderFile(view)) {
+        this.diff = { rows: [], folder: true };
+        this.diffView = view;
+        this.diffArgs = null;
+        this.lastBody = "diff";
+        return this.publishCursor();
+      }
       const ignoreSpace = this.ws;
       const args = diffArgs(view, { dark: this.dark, unfold: this.unfold, ignoreSpace });
       const again = keep && !line && sameFile(this.diffView, view) && JSON.stringify(args) === this.diffArgs;
@@ -658,10 +676,13 @@ export default class GitDiff extends View {
     this.layoutChanged(was, cx);
   }
 
-  // Said once each time: the pane has no room for two columns.
+  // Said when the person turns side by side on (`|`), and once in an app run
+  // at most (module state: every copy shares it): the pane has no room for two
+  // columns. A pane that opens or is resized never says it by itself.
   sayNarrow() {
-    if (this.saidNarrow) return;
+    if (this.saidNarrow || toldNarrow) return;
     this.saidNarrow = true;
+    toldNarrow = true;
     this.flash.set(`side by side needs a pane ${MIN_WIDTH} px wide: showing inline`);
   }
 
@@ -762,6 +783,7 @@ export default class GitDiff extends View {
     const v = this.view;
     if (!v || v.commit) return;
     if (!allowed(op, v.section)) return this.flash.set(`can't ${op} it: it's ${v.scope}`);
+    if (op === "discard" && isFolderFile(v)) return this.flash.set("discarding a whole untracked folder is not done from here");
     if (op === "discard") confirmDiscard("gitview-diff", v.path, { view: v, tab: this.tab() });
     else this.askList(cx, op, v);
   }
@@ -1059,8 +1081,9 @@ export default class GitDiff extends View {
     const modes = this.modes();
     const body = (!this.view
       ? v_flex().flex_1().items_center().justify_center().gap(4).text_color(t.dim)
-          .child(div().child("No file selected"))
-          .child(div().text_size(12).child("Click a file in the gitview list."))
+          .when(Date.now() - this.bornAt >= EMPTY_AFTER_MS, (e) => e
+            .child(div().child("No file selected"))
+            .child(div().text_size(12).child("Click a file in the gitview list.")))
       : b.kind === "preview"
         ? previewBody(this.preview, { t, uiFont: settings().ui_font ?? "Geist", narrow: this.width < 560 })
         : b.kind === "blame"
@@ -1075,8 +1098,8 @@ export default class GitDiff extends View {
           .font_family(settings().font_family ?? "JetBrains Mono")
           .text_size(12)
           .child(this.scroll.view(t, (i) => diffs.renderRow(display[i], ctx)))
-          .when(Boolean(this.diff.error || this.diff.empty || this.diff.binary), (e) =>
-            e.child(div().absolute().top(10).px(14).text_color(this.diff.error ? t.ansi1 : t.dim).child(this.diff.error ? `Couldn't load the diff: ${this.diff.error}` : this.diff.binary ? "Binary file" : "No text changes")),
+          .when(Boolean(this.diff.error || this.diff.empty || this.diff.binary || this.diff.folder), (e) =>
+            e.child(div().absolute().top(10).px(14).text_color(this.diff.error ? t.ansi1 : t.dim).child(this.diff.error ? `Couldn't load the diff: ${this.diff.error}` : this.diff.folder ? "Untracked folder: no diff. Its files are not listed." : this.diff.binary ? "Binary file" : "No text changes")),
           )
       : div().flex_1() // a new pane's first file, on its way
     ).when(b.old && Date.now() - this.switchedAt > 150, (e) => e.opacity(0.55));
@@ -1096,8 +1119,7 @@ export default class GitDiff extends View {
         const was = this.sbs();
         this.width = size.width;
         if (Math.abs((shared("gitview.paneWidth") ?? 0) - size.width) > 20) setShared("gitview.paneWidth", Math.round(size.width));
-        if (this.side && this.scriptWidth() < MIN_WIDTH) this.sayNarrow();
-        else if (this.scriptWidth() >= MIN_WIDTH) this.saidNarrow = false;
+        if (this.scriptWidth() >= MIN_WIDTH) this.saidNarrow = false;
         this.layoutChanged(was, cx);
         cx.notify();
       })

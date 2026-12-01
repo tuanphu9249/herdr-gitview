@@ -117,6 +117,8 @@ test("a base other than the branch itself makes Since the default; HEAD or the t
   assert.equal(hasBase({ ...branch(), base: { label: "origin/main", merge_base: MB }, branch: "main" }), true);
   assert.equal(hasBase({ ...branch(), base: { label: "HEAD", merge_base: HEAD } }), false);
   assert.equal(hasBase({ ...branch(), base: { label: "main", merge_base: HEAD }, branch: "main" }), false);
+  // master with origin/master at the same commit: nothing is committed on top of the base.
+  assert.equal(hasBase({ ...branch(), base: { label: "origin/master", merge_base: HEAD }, branch: "master" }), false);
   assert.equal(hasBase({ ...branch(), base: null }), false);
   assert.equal(hasBase(null), false);
 });

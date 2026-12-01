@@ -12,8 +12,11 @@
 import { committedStatus } from "./committed.js";
 
 // Whether a branch status found a base other than the branch itself: the
-// engine's last resort is "HEAD", and on the trunk its own name.
-export const hasBase = (status) => Boolean(status?.base?.merge_base) && status.base.label !== "HEAD" && status.base.label !== status.branch;
+// engine's last resort is "HEAD", and on the trunk its own name. HEAD at the
+// merge-base itself (master and origin/master at one commit) has nothing
+// committed on top of the base: no base to look from.
+export const hasBase = (status) =>
+  Boolean(status?.base?.merge_base) && status.base.label !== "HEAD" && status.base.label !== status.branch && status.base.merge_base !== status.head;
 
 // `work`: the worktree status; `branch`: the branch-scope status (the base,
 // HEAD and the merge-base → working tree files); `files`: the committed files

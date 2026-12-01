@@ -65,7 +65,7 @@
 // - "gitview.origins": {<space>: <tab>}: where cmd-g was pressed (it goes
 //   back there).
 
-import { setShared, shared, spaces } from "herdr";
+import { panes, setShared, shared, spaces } from "herdr";
 import { sameFile } from "./model.js";
 import { tracer } from "./telemetry.js";
 
@@ -295,8 +295,11 @@ export const isReviewTab = (tab) => Boolean(tab && (shared("gitview.reviews") ??
 
 // One of cmd-g's gitview tabs, or a review's: the Changes panel and its
 // diff panes stay out of them.
+// A tab with a gitview list pane of its own is one too, from the moment it
+// shows (a review's tab, built in the background, has no record yet: the
+// list writes it once it starts, a few frames later).
 export function isOwnTab(tab) {
-  return Object.values(shared("gitview.own") ?? {}).includes(tab) || isReviewTab(tab);
+  return Object.values(shared("gitview.own") ?? {}).includes(tab) || isReviewTab(tab) || Boolean(tab && panes().some((p) => p.tab === tab && p.mod === "gitview"));
 }
 
 // The space's gitview tab (cmd-g), while it's there.
