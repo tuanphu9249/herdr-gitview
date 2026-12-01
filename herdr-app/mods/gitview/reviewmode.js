@@ -138,6 +138,15 @@ export const readComments = (list) => (Array.isArray(list) ? list.map(readCommen
 
 const rowText = (r) => cleanText(typeof r?.m === "string" ? r.m.slice(1) : "", 10000, { multiline: true }).replace(/\n/g, " ");
 
+// A note on selected words (Markdown Preview) names them at the head of its
+// text: `local-review json comments` keeps no `quote` on a diff anchor (it
+// builds the stored anchor from file, side, line, endLine and code), and the
+// feedback is made from the text. One line, 200 characters at most.
+export function withQuote(text, quote) {
+  const words = cleanText(String(quote ?? "").replace(/\s+/g, " ").trim(), 200);
+  return words ? `on “${words}”: ${text}` : text;
+}
+
 // The anchor of the engine rows a person selected (folds ignored): removed
 // rows only → side "old" with old line numbers; anything else → side "new"
 // with new line numbers. `code`: the rows with their signs, 20 rows and 2,000

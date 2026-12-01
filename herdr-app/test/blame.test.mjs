@@ -90,7 +90,7 @@ function pane(v, extra = {}) {
   const p = Object.create(GitDiff.prototype);
   const said = [];
   Object.assign(p, {
-    view: v, blameMode: false, blame: null, blameAt: null, blameTrail: [], bcursor: 0, dark: true,
+    view: v, blameMode: false, blame: null, blameAt: null, blameTrail: [], bcursor: 0, banchor: null, dark: true,
     preview: null, diff: { rows: [] }, flash: { set: (m) => said.push(m), clear() {} },
     loadBlame() { this.loaded = (this.loaded ?? 0) + 1; },
     loadPreview() {}, publishCursor() {},
@@ -178,6 +178,15 @@ test("b blames before the line's commit and esc comes back; the first commit has
   p.anchor = 3;
   p.escape({});
   assert.equal(p.anchor, null);
+  // A selection of lines goes first; the way back stays for the next esc.
+  p.blameTrail.push({ at: null, cursor: 1 });
+  p.blameAt = { rev: "p2", path: "old.rs" };
+  p.banchor = 2;
+  p.escape({});
+  assert.equal(p.banchor, null);
+  assert.deepEqual(p.blameAt, { rev: "p2", path: "old.rs" });
+  p.escape({});
+  assert.equal(p.blameAt, null);
 
   // A line nobody committed: before it is HEAD's file.
   p.bcursor = 2;

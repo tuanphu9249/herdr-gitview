@@ -171,7 +171,9 @@ function segmented(t, { options, current, onPick, compact }) {
 // words), the choice of what to show (`modes`: {options, current, onPick,
 // compact}, for a file with more than Diff), ×. `view` null: "Diff". `onClose`
 // null hides ×. The switches are of the diff: they show in Diff only.
-export function diffHeader(t, view, { loading, onClose, modes, rich, toggles = [], tags = [] }) {
+// `action` ({id, label, tip, onPress(cx)}): a button that shows only while it
+// applies (the Preview's "Note", this fork).
+export function diffHeader(t, view, { loading, onClose, modes, rich, toggles = [], tags = [], action = null }) {
   // `rich` ({preview, onPick(preview, cx), compact}): the pane that only knows
   // Diff and Preview.
   if (!modes && rich) {
@@ -193,6 +195,7 @@ export function diffHeader(t, view, { loading, onClose, modes, rich, toggles = [
         .children(tags.map((tag) => pill(t, tag, { accent: true }))),
     )
     .when(Boolean(view && (!modes || modes.current === "diff")), (e) => e.children(toggles.map((g) => iconButton(t, g.id, g.icon, g.tip, g.onPress, { active: g.on }))))
+    .when(Boolean(view && action), (e) => e.child(pill(t, action.label, { accent: true, id: action.id, onPress: action.onPress }).tooltip(action.tip)))
     .when(Boolean(view && modes), (e) => e.child(segmented(t, modes)))
     .child(spinner(t, loading))
     .when(Boolean(onClose), (e) => e.child(iconButton(t, "gitview-diff-close", "x", "Close the diff", onClose)));

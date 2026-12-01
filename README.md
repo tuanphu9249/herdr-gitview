@@ -35,7 +35,8 @@ line you're on. You never leave Herdr.
   app theme), added and removed lines tinted in the theme's colors,
   word-level emphasis on edited lines, and collapsible context folds.
 - **Preview** - markdown renders, images show, and a changed image shows
-  before and after side by side. One click switches back to the diff.
+  before and after side by side. One click switches back to the diff. A
+  Markdown preview takes notes on words you select (this fork, below).
 - **Edit in real nvim** - `Enter` turns the diff pane into your nvim, at the
   line ([herdr-nvim](https://github.com/ChmaraX/herdr-nvim)'s when it's
   installed). `:q` brings the diff back. Moving to another file swaps nvim
@@ -67,7 +68,51 @@ line you're on. You never leave Herdr.
   before that line's commit ("blame before this change"); `esc` comes back. From
   a commit in History, Blame shows that commit's version of the file. A file over
   20,000 lines or 2 MiB, or a binary file, is refused with the reason. Plain git
-  only (`git blame --porcelain`); on a remote space it runs there.
+  only (`git blame --porcelain`); on a remote space it runs there. Blame takes
+  notes too (this fork, below).
+- **Notes in Blame and Preview** (this fork) - a note was only possible in
+  Diff. Now it works in the other two modes of the diff pane. A note written
+  in one mode is an ordinary note and shows in the others where its lines are.
+  - **Blame.** `v` or a drag selects lines, `a` opens the composer under the
+    selection, `enter` saves, `esc` cancels. The note is a card under its last
+    line, with the same `x` button as in Diff. Its anchor is the file, the
+    new side and the file's line numbers. Its code is the selected lines, each
+    with a leading space as its sign (not a diff row), at most 20 lines and
+    2,000 characters. A note written in Diff shows in Blame at its new-side
+    lines (found again by its code, so it also shows in another version of the
+    file in a review); removed lines and old-side notes do not show there.
+  - **Where Blame takes a note.** In plain gitview: only when Blame shows the
+    working tree's file, as Diff takes notes on working-tree changes. Not on a
+    commit's version, in the Committed view, on a deleted file or after `b`
+    (blame before); `a` says why in one line. In a review: on any version. A
+    note on the staged side (written in Diff on the Staged section) is about
+    the index, so Blame does not show it.
+  - **Blame's keys.** `v` and `a` were free in Blame. `enter` (the commit) and
+    `b` (blame before) keep their work. `esc` clears the selected lines first;
+    the next `esc` goes back to the later blame.
+  - **Preview, Markdown only.** Select words with the mouse; then `a`, or the
+    **Note** button that appears in the pane header while words are selected,
+    opens the composer at the top of the pane. The saved note marks its words
+    in the text and is listed in a strip under the text (a click on a note
+    makes its mark stronger; the preview does not scroll to it; `x` deletes
+    it). The anchor is the file, the new side, `line` and `endLine` worked out
+    from the selection's offsets in the Markdown source, and `code` (the source
+    lines the selection touches, 20 lines and 2,000 characters at most). In
+    plain gitview the note also keeps `quote`, the selected source text (500
+    characters at most), and the marks use it. Because it has real lines it
+    shows in Diff and Blame at those lines.
+  - **No mouse.** `a` with no selection writes the whole-file note and says so
+    in the footer. (In a review there is no whole-file comment: it goes from
+    line 1 to the file's last line.)
+  - **No notes** on a preview of an image or HTML, on a deleted file's
+    preview, or (plain gitview) on a preview of the index or of a commit;
+    `a` says why. The preview still draws images and HTML as before.
+  - **A review** keeps all of these as comments. `local-review` keeps no
+    `quote` on a diff comment (it builds the stored anchor from file, side,
+    line, endLine and code), so a note on selected words starts its text with
+    `on “the words”: `. Such a note is not judged against a diff (its scope is
+    "file"), so a diff with the lines in another order does not turn it
+    outdated.
 - **Knows what your branch was cut from** - branch scope diffs against the
   branch you actually branched off ([Branch scope](TUI.md#branch-scope)).
 - **Four views** (this fork) - the header's menu or `w` switches between
@@ -131,7 +176,7 @@ line you're on. You never leave Herdr.
     diff the pane shows (also a commit's, and the Committed view), on added,
     context and removed lines. A selection of removed lines only is a note on
     the old side, with the old line numbers; any other selection is a note on
-    the new side. Every change is saved at once through `local-review`; the
+    the new side. Blame and a Markdown Preview take notes too (above). Every change is saved at once through `local-review`; the
     notes are not kept in gitview's own notes, and `p` (send to an agent) is
     off, with a line that says why.
   - **Outdated notes.** When a note's lines no longer hold the code it was
@@ -225,6 +270,9 @@ The footer shows the keys that work right now; `?` lists them all.
 | `esc` / `q` | file history | Back to the list |
 | `J` / `K` | diff | Next / previous file |
 | `v`, `a` | diff | Select lines, write a note |
+| `v`, `a` | blame | Select lines, write a note on them (this fork) |
+| `a` | preview (Markdown) | Write a note on the words selected with the mouse, or on the whole file when none are selected (this fork) |
+| `esc` | blame | Clear the selected lines; then go back to the later blame (this fork) |
 | `p` | list, diff | Send the notes to an agent (off in a review) |
 | `S` | list, diff, in a review | Submit the review: Approve or Request changes (this fork) |
 | `X` | list, diff, in a review | Dismiss the review, after a confirm (this fork) |
@@ -249,9 +297,15 @@ these apply: `editor`, `base`, `context_lines`, `show_untracked` and
 - **nvim is the editor gitview knows** - with herdr-nvim's nvim or your own
   nvim, gitview checks for unsaved changes and closes it for you. Other
   editors open the file too; you close them yourself.
-- **Notes attach to working-tree changes** - you can't annotate historical
-  commits, and Blame has no notes. In a review (this fork) a note can be
-  written on any diff the pane shows.
+- **Notes attach to working-tree text** - you can't annotate historical
+  commits. A note works on a working-tree diff, on Blame of the working tree's
+  file and on a Markdown preview of it (this fork). In a review a note can be
+  written on any diff the pane shows, and on Blame of any version.
+- **Preview notes do not scroll** (this fork) - the rendered page is one
+  scroll area of the app, so a click on a note in the strip makes its mark
+  stronger but does not scroll to it. The selection comes from the mouse only.
+  In a review the marks cover the note's lines, not its words (local-review
+  keeps no quote).
 - **A review's notes are judged against one diff** (this fork) - a note
   remembers the section or commit it was written in. It moves or turns
   outdated when the diff of that section is loaded for its file, not when

@@ -16,12 +16,13 @@ export const INFO = 24; // px: the info line
 // as bands.
 const bandTint = (t) => `${String(t.foreground).slice(0, 7)}0b`;
 
-// item: a blameRows() row. ctx: {t, commits, cursor, focused, now, onDown(i, e, cx),
-// onMove(i, cx)}
+// item: a blameRows() row. ctx: {t, commits, cursor, selection: [a, b] | null,
+// focused, now, onDown(i, e, cx), onMove(i, cx)}
 export function renderBlameRow(item, ctx) {
   const { t } = ctx;
   const band = item.band % 2 === 1 ? bandTint(t) : null;
   const cursor = item.i === ctx.cursor ? cursorTint(t, ctx.focused) : null;
+  const selected = Boolean(ctx.selection) && item.i >= ctx.selection[0] && item.i <= ctx.selection[1];
   const g = item.first ? gutterOf(ctx.commits[item.c], ctx.now) : null;
   return h_flex()
     .id(`b${item.i}`)
@@ -31,6 +32,7 @@ export function renderBlameRow(item, ctx) {
     .flex_none()
     .overflow_hidden()
     .when(Boolean(band), (e) => e.bg(band))
+    .when(selected, (e) => e.bg(t.selection))
     .when(Boolean(cursor), (e) =>
       e
         .child(div().absolute().inset_0().bg(cursor))
@@ -39,7 +41,7 @@ export function renderBlameRow(item, ctx) {
     .on_mouse_move((_e, cx) => ctx.onMove(item.i, cx))
     .child(gutter(g, t))
     .child(div().flex_none().w(48).pr(8).text_color(t.dim).child(String(item.n).padStart(5).replace(/ /g, " ")))
-    .children(spans(item.s, null, { t, selected: false, cursor }));
+    .children(spans(item.s, null, { t, selected, cursor }));
 }
 
 // The run's first line carries the text; the others leave the place empty, so

@@ -7,7 +7,8 @@
 //
 // Keys (KEYS below; `?` shows them all): j/k (arrows, wheel, click) move
 // the cursor; v or a drag selects; a writes a note on the selection (enter
-// saves, esc cancels); enter opens nvim at the cursor (on a fold: unfolds);
+// saves, esc cancels; in Diff, in Blame and, with words selected by the
+// mouse, in a Markdown Preview: notes.js); enter opens nvim at the cursor (on a fold: unfolds);
 // s/u/x stage, unstage, discard the file; J/K next/previous file of the
 // list; m Diff, Preview (markdown, images, SVGs: preview.js) or Blame
 // (blame.js); in Blame b blames the file before the line's commit, enter opens
@@ -27,16 +28,17 @@ import { addNote, answerIn, ask, blameOn, cursorIn, diffSide, diffWs, liveView, 
 import { diffPane } from "./layout.js";
 import { Flash, Loads, commandLoop, debounced, keyEvent, keyName, takeKeyboard } from "./modkit.js";
 import { panePlacement } from "./placement.js";
-import { anchorOf, placeNotes, scopeKey } from "./reviewmode.js";
+import { anchorOf, placeNotes, scopeKey, withQuote } from "./reviewmode.js";
 import { addComment, evaluateFile, removeComment, reviewIn, reviewOn } from "./reviewstore.js";
 import { editorLabel, knowEditor, openNvim } from "./nvim.js";
 import { Scroller } from "./scroller.js";
 import { diffHeader, footer } from "./chrome.js";
 import { actionFor, chipsOf, toggleKeys } from "./keymap.js";
-import { loadPreview, previewBody, previewKind } from "./preview.js";
+import { loadPreview, notesStrip, previewBody, previewKind } from "./preview.js";
 import * as diffs from "./diffview.js";
 import { beforeSpec, blameArgs, blameKey, blameRows, blameSpec } from "./blame.js";
 import { blameInfo, renderBlameRow } from "./blameview.js";
+import { NOTE_SCOPE, blameDisplay, blameNote, blameNotes, blameWhy, fileNote, markColour, previewNotes, previewWhy, selectionNote } from "./notes.js";
 import { MIN_WIDTH, indexOf, newSide, pairRows, rowsOf } from "./sidebyside.js";
 
 const EMPTY = { rows: [] };
@@ -48,10 +50,8 @@ const MODE_OPTIONS = {
   blame: { id: "blame", label: "Blame", icon: "blame" },
 };
 
-// Keys that act on the diff's lines: in Preview and Blame they say so instead,
-// and while the next file's diff is on its way (the old one still shows) they
-// wait for it (do nothing).
-const inDiff = (run) => (v, cx) => (v.notDiff() ? v.flash.set("that works in Diff: m switches") : v.ready() ? run(v, cx) : null);
+// While the next file's diff is on its way (the old one still shows) the keys
+// that act on what shows wait for it (do nothing).
 // Keys that move: in Blame they move its lines.
 const moving = (run) => (v, cx) => (v.inPreview() ? v.flash.set("that works in Diff: m switches") : v.ready() ? run(v, cx) : null);
 const diffShown = (v) => !v.notDiff();
@@ -70,8 +70,8 @@ const KEYS = [
   { caps: ["u"], label: "unstage", rank: 2, on: { u: (v, cx) => v.act("unstage", cx) } },
   { caps: ["m"], label: (v) => v.modes().join(" / "), rank: 4, when: (v) => v.modes().length > 1, on: { m: (v, cx) => v.cycleMode(cx) } },
   { caps: ["b"], label: "blame before this change", rank: 4.5, when: blaming, on: { b: (v, cx) => v.blameBefore(cx) } },
-  { caps: ["v"], label: "select", rank: 5, when: diffShown, on: { v: inDiff((v) => { v.anchor = v.anchor === null ? v.cursor : null; }) } },
-  { caps: ["a"], label: "note", rank: 6, when: diffShown, on: { a: inDiff((v) => v.annotate()) } },
+  { caps: ["v"], label: "select", rank: 5, when: (v) => diffShown(v) || blaming(v), on: { v: (v) => v.selectKey() } },
+  { caps: ["a"], label: (v) => (v.inPreview() ? (v.pvSel ? "note on the selection" : "note on the file") : "note"), rank: 6, when: (v) => diffShown(v) || blaming(v) || v.markdownPreview(), on: { a: (v) => (v.ready() ? v.annotate() : null) } },
   { caps: ["enter"], label: (v) => (v.inBlame() ? "this commit's files" : editorLabel(v.view?.root, v.view?.on)), rank: 3, on: { enter: (v, cx) => v.enterKey(cx), e: (v, cx) => v.edit(null, cx) } },
   { caps: ["J", "K"], label: "next / previous file", rank: 7, on: { J: (v, cx) => v.nextFile(1, cx), K: (v, cx) => v.nextFile(-1, cx) } },
   { caps: ["|"], label: "side by side", rank: 7.5, when: diffShown, on: { "|": (v, cx) => v.toggleSide(cx) } },
@@ -80,7 +80,7 @@ const KEYS = [
   { caps: ["X"], label: "dismiss the review", rank: 8.9, when: reviewing, on: { X: (v, cx) => v.askReview("review-dismiss", cx) } },
   { caps: ["p"], label: "send notes", rank: 9, when: (v) => !reviewing(v), on: { p: (v, cx) => v.send(cx) } },
   { caps: ["r"], label: "reload", on: { r: (v, cx) => v.reload(cx) } },
-  { caps: ["escape"], label: (v) => (v.blameTrail.length ? "back to the later blame" : "clear the selection"), on: { escape: (v, cx) => v.escape(cx) } },
+  { caps: ["escape"], label: (v) => (v.blameTrail.length && v.banchor === null ? "back to the later blame" : "clear the selection"), on: { escape: (v, cx) => v.escape(cx) } },
   { caps: ["escape"], label: "back", rank: 4.6, when: (v) => v.inBlame() && v.blameTrail.length > 0, on: {} },
   { caps: ["?"], label: "all keys", on: { "?": (v) => toggleKeys("gitview: the diff pane", [{ title: "Diff pane", table: KEYS }], v) } },
 ];
@@ -138,6 +138,11 @@ export default class GitDiff extends View {
     this.blameTrail = []; // [{at, cursor}]: where `b` came from, for esc
     this.bscroll = new Scroller("gitview-blame-rows");
     this.bcursor = 0; // the blame's cursor line (0-based)
+    this.banchor = null; // where a selection of blame lines began (0-based), null: none
+    this.bdragging = false;
+    this.blameShown = null; // {rows, key, display}: Blame's rows with the notes, measured
+    this.pvSel = null; // the Preview's selection: {range, text} (kept until a new one, esc or a note: Herdr reports null when a button is clicked)
+    this.pvPicked = null; // the note picked in the Preview's strip (its mark is stronger)
     this.diffView = null; // the view `diff` is of
     this.lastBody = null; // "diff" | "preview": what the body showed last
     this.switchedAt = 0; // another file was asked for (the old body dims after 150 ms)
@@ -234,6 +239,9 @@ export default class GitDiff extends View {
       this.anchor = null;
       this.unfold = false;
       this.pendingNote = null;
+      this.banchor = null;
+      this.pvSel = null;
+      this.pvPicked = null;
       this.blameAt = null;
       this.blameTrail = [];
       this.switchedAt = Date.now();
@@ -296,6 +304,7 @@ export default class GitDiff extends View {
         const p = await loadPreview(view, had);
         if (!sameFile(this.view, view) || (had && p.same)) return;
         this.preview = { ...p, view };
+        if (!p.same) this.pvSel = null; // its offsets were of the text before
         this.lastBody = "preview";
         this.publishCursor();
       } catch (e) {
@@ -304,6 +313,50 @@ export default class GitDiff extends View {
         this.flash.set(message(e));
       }
     }, { quiet });
+  }
+
+  // The Preview shows Markdown (it takes notes on selected words).
+  markdownPreview() {
+    return this.inPreview() && previewKind(this.view) === "markdown";
+  }
+
+  // The notes the Preview lists and marks (notes.js previewNotes), of the file
+  // it shows. A review's are made again only when they or the text changed.
+  previewNotesNow() {
+    const p = this.preview;
+    if (!p || p.failed || p.kind !== "markdown" || p.deleted) return [];
+    const file = p.view.path;
+    const rec = reviewOn(this.tab()) ? reviewIn(this.tab()) : null;
+    if (rec) {
+      const key = [rec.rev, rec.adopted ?? 0, p.text, file];
+      if (!this.pnotesKey || key.some((k, i) => k !== this.pnotesKey[i])) {
+        this.pnotes = previewNotes({ file, text: p.text, comments: rec.comments });
+        this.pnotesKey = key;
+      }
+      return this.pnotes;
+    }
+    const key = this.notesKey();
+    return key ? previewNotes({ file, text: p.text, plain: notesOf(key), worktree: p.side === "worktree" }) : [];
+  }
+
+  // The Preview with its notes: marks on their words, the composer above the
+  // text, the notes under it. A click on a note picks it (its mark gets stronger).
+  previewBodyNow(t, ctx) {
+    const notes = this.previewNotesNow();
+    const uiFont = settings().ui_font ?? "Geist";
+    return previewBody(this.preview, {
+      t, uiFont, narrow: this.width < 560,
+      marks: notes.filter((n) => n.from !== null).map((n) => ({ start: n.from, end: n.to, color: markColour(t, this.dark, n.id === this.pvPicked) })),
+      onSelect: (s, cx) => this.pvSelect(s, cx),
+      top: this.pendingNoteFor("preview") ? diffs.renderRow({ composer: true }, { t, uiFont, composer: this.composer, pending: this.pendingNote }) : null,
+      strip: notes.length
+        ? notesStrip(notes, {
+          t, uiFont, selected: this.pvPicked,
+          onPick: (n, cx) => { this.pvPicked = this.pvPicked === n.id ? null : n.id; cx.notify(); },
+          onDelete: (n, cx) => this.deleteNote(n, cx),
+        })
+        : null,
+    });
   }
 
   // The ways to show the shown file, in the order `m` goes through them:
@@ -337,6 +390,7 @@ export default class GitDiff extends View {
       if (blame) this.loadBlame(cx);
     }
     if (!blame && previewKind(this.view)) this.togglePreview(cx, mode === "preview");
+    this.pendingNote = null; // it sat in the other mode's body
     this.publishCursor();
   }
 
@@ -404,23 +458,28 @@ export default class GitDiff extends View {
         return;
       }
       const rows = blameRows(data);
-      this.blame = { key, where, data, rows, commits: data.commits };
+      this.blame = { key, where, data, rows, commits: data.commits, file: view.path };
       this.lastBody = "blame";
       // Reloaded (the file changed): the cursor stays on its line. A new file,
       // or a look before a change: the line the diff's cursor was on, else the
       // first change's, in the middle of the view.
-      if (was?.rows) this.bcursor = Math.min(this.bcursor, Math.max(0, rows.length - 1));
-      else {
+      if (was?.rows) {
+        this.bcursor = Math.min(this.bcursor, Math.max(0, rows.length - 1));
+        if (this.banchor !== null) this.banchor = Math.min(this.banchor, Math.max(0, rows.length - 1));
+      } else {
         const line = sameFile(this.diffView, view) && this.diff.rows.length ? this.lineAt(this.cursor) : view.line ?? this.diff.first_change ?? 1;
         this.bcursor = Math.min(Math.max(0, line - 1), Math.max(0, rows.length - 1));
-        this.bscroll.reveal(this.bcursor, { center: true });
+        this.banchor = null;
+        this.pendingNote = null;
+        this.revealBlame(this.bcursor, { center: true });
       }
       this.publishCursor();
     }, { quiet });
   }
 
   // The body in Blame: the file's lines with their commits (the ones of the
-  // file shown before while the new ones come), or why there are none.
+  // file shown before while the new ones come), or why there are none. Notes
+  // are cards under their lines, as in Diff (notes.js).
   blameBody(t, focused) {
     const b = this.blame;
     const ready = this.blameReady();
@@ -429,24 +488,68 @@ export default class GitDiff extends View {
     if (ready && b.error) return note(`Couldn't blame: ${b.error}`, t.ansi1);
     if (!b?.rows) return note(this.loads.shown() ? "Loading blame…" : "");
     if (!b.rows.length) return note("Empty file");
-    if (this.blameDrawn !== b.rows) {
-      this.bscroll.measure(b.rows.map(() => diffs.ROW));
-      this.blameDrawn = b.rows;
+    const notes = this.blameNotesNow();
+    const after = this.pendingNoteFor("blame")?.after ?? -1;
+    const sig = notes.map((n) => `${n.id}:${n.text.length}:${n.at}`).join();
+    const shown = this.blameShown;
+    if (!shown || shown.rows !== b.rows || shown.sig !== sig || shown.after !== after) {
+      const display = blameDisplay(b.rows, notes, after);
+      this.bscroll.measure(display.map((item) => (item.row ? diffs.ROW : diffs.rowSize(item))));
+      this.blameShown = { rows: b.rows, sig, after, display };
+    }
+    const { display } = this.blameShown;
+    if (this.pendingBReveal) {
+      // Rows and their display places now agree: scroll to the one asked for.
+      const r = this.pendingBReveal;
+      this.pendingBReveal = null;
+      this.bscroll.reveal(Math.max(0, display.findIndex((d) => d.row && d.index === r.row)) + (r.after ? 1 : 0), r);
     }
     const now = Date.now() / 1000;
+    const uiFont = settings().ui_font ?? "Geist";
     const ctx = {
-      t, commits: b.commits, cursor: this.bcursor, focused, now,
+      t, commits: b.commits, cursor: this.bcursor, selection: this.blameSelection(), focused, now,
       onDown: (i, e, cx) => this.blameDown(i, e, cx),
-      onMove: () => {},
+      onMove: (i, cx) => this.blameOver(i, cx),
     };
+    const cards = { t, uiFont, composer: this.composer, pending: this.pendingNote, onDeleteNote: (n, cx) => this.deleteNote(n, cx) };
     const before = this.blameTrail.length ? "esc: back" : null;
     return v_flex()
       .flex_1()
       .min_h(0)
       .font_family(settings().font_family ?? "JetBrains Mono")
       .text_size(12)
-      .child(this.bscroll.view(t, (i) => renderBlameRow(b.rows[i], ctx)))
-      .child(blameInfo(t, this.blameCommit(), now, { uiFont: settings().ui_font ?? "Geist", before }));
+      .child(this.bscroll.view(t, (i) => (display[i].row ? renderBlameRow(display[i].row, ctx) : diffs.renderRow(display[i], cards))))
+      .child(blameInfo(t, this.blameCommit(), now, { uiFont, before }));
+  }
+
+  // Scroll Blame to a line once its display rows are made (as the diff's
+  // pendingReveal).
+  revealBlame(row, opts = {}) {
+    this.pendingBReveal = { row, ...opts };
+  }
+
+  // The lines selected in Blame, [first, last] (0-based), or null.
+  blameSelection() {
+    return this.banchor === null ? null : [Math.min(this.banchor, this.bcursor), Math.max(this.banchor, this.bcursor)];
+  }
+
+  // The notes Blame shows (notes.js blameNotes): a review's comments found
+  // again by their code in any version; plain notes only on the working
+  // tree's text. A review's are looked for again only when they or the lines changed.
+  blameNotesNow() {
+    const b = this.blame;
+    if (!b?.rows) return [];
+    const rec = reviewOn(this.tab()) ? reviewIn(this.tab()) : null;
+    if (rec) {
+      const key = [rec.rev, rec.adopted ?? 0, b.rows];
+      if (!this.bnotesKey || key.some((k, i) => k !== this.bnotesKey[i])) {
+        this.bnotes = blameNotes({ file: b.file, rows: b.rows, comments: rec.comments });
+        this.bnotesKey = key;
+      }
+      return this.bnotes;
+    }
+    const key = this.notesKey();
+    return key ? blameNotes({ file: b.file, rows: b.rows, plain: notesOf(key), worktree: !this.blameNow()?.rev }) : [];
   }
 
   // The commit of the cursor's line.
@@ -470,9 +573,15 @@ export default class GitDiff extends View {
 
   // esc in Blame: back to the blame it came from; else it clears the selection.
   escape(cx) {
+    if (this.inBlame() && this.banchor !== null) {
+      this.banchor = null; // the selection goes first, then the way back
+      return;
+    }
     const back = this.blameTrail.pop();
     if (!back) {
       this.anchor = null;
+      this.pvSel = null;
+      this.pvPicked = null;
       return;
     }
     this.blameAt = back.at;
@@ -488,13 +597,26 @@ export default class GitDiff extends View {
     this.askList(cx, "commit", this.view, null, this.tab(), { commit: { sha: c.sha, short: c.short, subject: c.subject } });
   }
 
-  // A click on a line selects it; a second opens its commit.
+  // A click on a line selects it (a drag, or shift-click, more of them); a
+  // second click opens its commit.
   blameDown(i, e, cx) {
     this.focusHere(cx);
     this.flash.clear();
     this.bcursor = i;
+    if (e.click_count >= 2) {
+      this.banchor = null;
+      this.openBlamedCommit(cx);
+    } else {
+      if (!e.modifiers?.shift || this.banchor === null) this.banchor = i;
+      this.bdragging = true;
+    }
     this.publishCursor();
-    if (e.click_count >= 2) this.openBlamedCommit(cx);
+    cx.notify();
+  }
+
+  blameOver(i, cx) {
+    if (!this.bdragging || this.bcursor === i) return;
+    this.bcursor = i;
     cx.notify();
   }
 
@@ -700,7 +822,7 @@ export default class GitDiff extends View {
     if (this.anchor !== null) this.anchor = own(this.anchor);
     if (offset !== null) this.pendingAnchor = { row: this.cursor, offset };
     // The note being written sat in the other layout's rows.
-    if (this.pendingNote) {
+    if (this.pendingNoteFor("diff")) {
       this.pendingNote = null;
       this.focusHere(cx);
     }
@@ -738,7 +860,7 @@ export default class GitDiff extends View {
     const n = this.blame?.rows?.length ?? 0;
     if (!this.blameReady() || !n) return;
     this.bcursor = Math.min(n - 1, Math.max(0, this.bcursor + delta));
-    this.bscroll.reveal(this.bcursor, { margin: diffs.ROW * 2 });
+    this.revealBlame(this.bcursor, { margin: diffs.ROW * 2 });
     this.publishCursor();
   }
 
@@ -822,12 +944,29 @@ export default class GitDiff extends View {
     return this.anchor === null ? null : [Math.min(this.anchor, this.cursor), Math.max(this.anchor, this.cursor)];
   }
 
-  // As the TUI: notes are about staged or unstaged changes, the lines as
-  // they are now; not a commit's or the branch's.
+  // The note being written, if it is for `mode`'s body (a note written in
+  // Diff has no `mode`).
+  pendingNoteFor(mode) {
+    return this.pendingNote && (this.pendingNote.mode ?? "diff") === mode ? this.pendingNote : null;
+  }
+
+  // `v`: Diff and Blame start or end a selection of lines; in a Preview the
+  // words are selected with the mouse.
+  selectKey() {
+    if (this.inPreview()) return this.flash.set("select words with the mouse, then a");
+    if (!this.ready()) return;
+    if (this.inBlame()) this.banchor = this.banchor === null ? this.bcursor : null;
+    else this.anchor = this.anchor === null ? this.cursor : null;
+  }
+
+  // `a`, in Diff, Blame and a Markdown Preview. In Diff, as the TUI: notes are
+  // about staged or unstaged changes, the lines as they are now; not a
+  // commit's or the branch's.
   annotate() {
     const v = this.view;
     if (!v) return;
-    if (this.notDiff()) return this.flash.set("notes work in Diff: m switches");
+    if (this.inBlame()) return this.annotateBlame();
+    if (this.inPreview()) return this.annotatePreview();
     if (reviewOn(this.tab())) return this.annotateReview(v);
     if (v.commit || baseSection(v.section)) return this.flash.set("notes work on staged/unstaged changes only");
     const [a, b] = this.selection() ?? [this.cursor, this.cursor];
@@ -853,17 +992,82 @@ export default class GitDiff extends View {
     this.pendingReveal = { row: b, margin: diffs.COMPOSER + 8, after: true };
   }
 
+  // Blame's `a`: a note on the selected lines (or the cursor's), the lines'
+  // text as its code (notes.js). Plain gitview takes it on the working tree's
+  // text only; a review on any version.
+  annotateBlame() {
+    const v = this.view;
+    const spec = this.blameNow();
+    const rows = this.blameLines()?.rows;
+    if (!v || !spec || !rows) return;
+    const tab = this.tab();
+    const review = reviewOn(tab);
+    const why = blameWhy({ review, ready: reviewIn(tab)?.phase === "ready", rev: spec.rev, before: Boolean(this.blameAt) });
+    if (why) return this.flash.set(why);
+    const [a, b] = this.blameSelection() ?? [this.bcursor, this.bcursor];
+    const note = blameNote(v.path, rows, a, b);
+    if (!note) return this.flash.set("select some lines to note (v or drag)");
+    this.startNote(v, note, { mode: "blame", after: b }, review);
+    this.revealBlame(b, { margin: diffs.COMPOSER + 8, after: true });
+  }
+
+  // The Preview's `a`: a note on the words selected with the mouse, else (and
+  // it says so) on the whole file. Markdown on a version that takes notes only.
+  annotatePreview() {
+    const v = this.view;
+    const p = this.preview;
+    if (!v || !p || p.failed) return;
+    const tab = this.tab();
+    const review = reviewOn(tab);
+    const why = previewWhy({ review, ready: reviewIn(tab)?.phase === "ready", kind: p.kind, deleted: p.deleted, side: p.side });
+    if (why) return this.flash.set(why);
+    let note = this.pvSel ? selectionNote(v.path, p.text, this.pvSel.range) : null;
+    if (!note) {
+      note = fileNote(v.path, p.text, { review });
+      this.flash.set(this.pvSel ? "no words in that selection: the note is on the whole file" : "no words selected (drag over some): the note is on the whole file");
+    }
+    this.startNote(v, note, { mode: "preview" }, review);
+  }
+
+  // Opens the composer for `note` ({anchor, start, end, snippet, quote?}):
+  // a review's comment, or a plain note (`cached` false: the working tree's
+  // text; an untracked file stays in its section).
+  startNote(v, note, where, review) {
+    const quote = note.quote ?? "";
+    this.pendingNote = review
+      ? { ...where, review: true, anchor: note.anchor, scope: NOTE_SCOPE, start: note.start, end: note.end, quote }
+      : { ...where, file: v.path, section: v.section === "untracked" ? "untracked" : "changes", cached: false, start: note.start, end: note.end, snippet: note.snippet, quote };
+    this.composer.set_value("");
+    this.composer.focus();
+  }
+
+  // The Preview's selection, from the app (null, when it clears or a button is
+  // clicked, is left alone: the selection stays until a new one, esc or a note).
+  pvSelect(selection, cx) {
+    if (!selection?.range) return;
+    this.pvSel = { range: selection.range, text: selection.text };
+    cx.notify();
+  }
+
+  deleteNote(n, cx) {
+    if (n.review) removeComment(this.tab(), n.id);
+    else removeNotes(this.notesKey(), [n.id]);
+    cx.notify();
+  }
+
   saveNote(value, cx) {
     const text = String(value ?? "").trim();
     const p = this.pendingNote;
     if (p?.review) {
       if (text) {
-        const r = addComment(this.tab(), { body: text, anchor: p.anchor }, p.scope);
+        const r = addComment(this.tab(), { body: withQuote(text, p.quote), anchor: p.anchor }, p.scope);
         if (!r.ok) this.flash.set(r.why);
       }
-    } else if (p && text) addNote(this.notesKey(), { file: p.file, section: p.section, cached: p.cached, start: p.start, end: p.end, snippet: p.snippet, text });
+    } else if (p && text) addNote(this.notesKey(), { file: p.file, section: p.section, cached: p.cached, start: p.start, end: p.end, snippet: p.snippet, text, ...(p.quote ? { quote: p.quote } : {}) });
+    if (p && text) this.pvSel = null;
     this.pendingNote = null;
     this.anchor = null;
+    this.banchor = null;
     this.focusHere(cx);
     cx.notify();
   }
@@ -924,7 +1128,15 @@ export default class GitDiff extends View {
       if (p) this.askList(cx, "discard", p.view, null, p.tab);
     } else if (what === "key") this.key(keyEvent(rest.join(":")), cx);
     else if (what === "drag") {
-      // A mouse drag over new-side lines <a> to <b>, for scripts.
+      // A mouse drag over new-side lines <a> to <b>, for scripts (in Blame: the lines).
+      if (this.inBlame()) {
+        const [x, y] = rest.map(Number).map((n) => n - 1);
+        const last = (this.blameLines()?.rows.length ?? 0) - 1;
+        if (!(x >= 0 && y >= 0 && x <= last && y <= last)) return this.flash.set(`no lines ${rest.join("-")}`);
+        this.banchor = x;
+        this.bcursor = y;
+        return this.publishCursor();
+      }
       const [a, b] = rest.map(Number).map((n) => this.diff.rows.findIndex((r) => r.n === n));
       if (a < 0 || b < 0) return this.flash.set(`no lines ${rest.join("-")}`);
       this.down(this.snap(a), { click_count: 1, modifiers: {} }, cx);
@@ -962,6 +1174,13 @@ export default class GitDiff extends View {
   }
 
   up(cx) {
+    if (this.bdragging) {
+      this.bdragging = false;
+      if (this.banchor === this.bcursor) this.banchor = null; // a click, not a drag
+      this.publishCursor();
+      cx.notify();
+      return;
+    }
     if (!this.dragging) return;
     this.dragging = false;
     if (this.anchor === this.cursor) this.anchor = null; // a click, not a drag
@@ -1042,7 +1261,7 @@ export default class GitDiff extends View {
     // The display rows and their heights only when what they're made of
     // changed (a render comes on every wheel tick and any shared write).
     const pairs = this.sbs() ? this.pairs() : null;
-    const dispKey = [this.diff, notes.map((n) => `${n.id}:${n.text.length}`).join(), this.pendingNote ? this.pendingNote.after : -1, pairs];
+    const dispKey = [this.diff, notes.map((n) => `${n.id}:${n.text.length}`).join(), this.pendingNoteFor("diff") ? this.pendingNote.after : -1, pairs];
     if (!this.dispKey || dispKey.some((k, i) => k !== this.dispKey[i])) {
       this.display = diffs.displayRows(this.diff, notes, dispKey[2], pairs);
       this.scroll.measure(this.display.map(diffs.rowSize));
@@ -1075,7 +1294,7 @@ export default class GitDiff extends View {
       uiFont: settings().ui_font ?? "Geist",
       onDown: (i, e, cx) => this.down(i, e, cx),
       onMove: (i, cx) => this.over(i, cx),
-      onDeleteNote: (n, cx) => { if (n.review) removeComment(tab, n.id); else removeNotes(key, [n.id]); cx.notify(); },
+      onDeleteNote: (n, cx) => this.deleteNote(n, cx),
     };
     const display = this.display;
     const modes = this.modes();
@@ -1085,7 +1304,7 @@ export default class GitDiff extends View {
             .child(div().child("No file selected"))
             .child(div().text_size(12).child("Click a file in the gitview list.")))
       : b.kind === "preview"
-        ? previewBody(this.preview, { t, uiFont: settings().ui_font ?? "Geist", narrow: this.width < 560 })
+        ? this.previewBodyNow(t, ctx)
         : b.kind === "blame"
         ? this.blameBody(t, focused)
         : b.kind === "diff"
@@ -1139,6 +1358,9 @@ export default class GitDiff extends View {
           { id: "gitview-side", icon: "columns", on: this.sbs(), tip: this.side && !this.sbs() ? `Side by side is on, but the pane is under ${MIN_WIDTH} px: inline (|)` : "Side by side (|)", onPress: (cx) => { this.toggleSide(cx); cx.notify(); } },
           { id: "gitview-ws", icon: "whitespace", on: this.ws, tip: this.ws ? "Whitespace changes are hidden: show them (w)" : "Hide whitespace changes (w)", onPress: (cx) => { this.toggleWs(cx); cx.notify(); } },
         ],
+        action: this.markdownPreview() && this.ready() && this.pvSel && !this.pendingNote
+          ? { id: "gitview-preview-note", label: "Note", tip: "Write a note on the selected words (a)", onPress: (cx) => { this.annotate(); cx.notify(); } }
+          : null,
         tags: [...(this.ws && this.width >= 420 && !this.inBlame() ? ["−whitespace"] : []), ...(this.inBlame() && this.blameAt ? [`before ${this.blameAt.rev.slice(0, 7)}`] : [])],
       }))
       .child(body)

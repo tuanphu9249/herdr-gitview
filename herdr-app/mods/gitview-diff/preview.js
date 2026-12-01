@@ -17,7 +17,7 @@ import { h_flex, v_flex, TextView } from "gpui-base";
 import { appHome } from "herdr";
 import * as fs from "fs/promises";
 import { gv, onArgs } from "./engine.js";
-import { pill } from "./chrome.js";
+import { iconButton, noteLines, pill } from "./chrome.js";
 
 const KINDS = {
   md: "markdown", markdown: "markdown", mdx: "markdown",
@@ -115,7 +115,13 @@ async function prune(keep) {
   }
 }
 
-// The body: ctx {t, uiFont, narrow}.
+// The Markdown a Preview shows takes notes on selected words (this fork): its
+// `marks` ([{start, end, color}]: source offsets, highlight_range) show where
+// notes are, `onSelect(selection, cx)` hears the selection (on_selection_change),
+// `top` (the composer) goes above the text and `strip` (the notes) under it.
+// Images and HTML are drawn as they were: no marks, no selection events.
+//
+// The body: ctx {t, uiFont, narrow, marks, onSelect, top, strip}.
 export function previewBody(p, ctx) {
   const { t } = ctx;
   const tag = p.deleted ? pill(t, "deleted") : null;
@@ -138,17 +144,74 @@ export function previewBody(p, ctx) {
       .gap(14)
       .children(p.before ? [shot(p.before, `before · ${sideName(p.beforeSide)}`), now] : [now]);
   }
-  const text = p.kind === "html" ? TextView.html("gitview-preview-text", p.text) : TextView.markdown("gitview-preview-text", p.text);
+  let text = p.kind === "html" ? TextView.html("gitview-preview-text", p.text) : TextView.markdown("gitview-preview-text", p.text);
+  if (p.kind === "markdown") {
+    for (const m of ctx.marks ?? []) text = text.highlight_range(m.start, m.end, m.color);
+    if (ctx.onSelect) text = text.on_selection_change(ctx.onSelect);
+  }
   return v_flex()
     .id("gitview-preview")
     .flex_1()
     .min_h(0)
-    .px(18)
-    .py(12)
     .gap(8)
     .font_family(ctx.uiFont)
     .text_size(13)
     .text_color(t.foreground)
-    .children([tag].filter(Boolean))
-    .child(text.selectable(true).scrollable(true).flex_1().min_h(0));
+    .children(ctx.top ? [ctx.top] : [])
+    .child(v_flex().flex_1().min_h(0).px(18).pt(12).gap(8).children([tag].filter(Boolean)).child(text.selectable(true).scrollable(true).flex_1().min_h(0)))
+    .children(ctx.strip ? [ctx.strip] : []);
+}
+
+// ---- the notes of the Preview (this fork) --------------------------------------------------
+
+const STRIP_ROW = 40;
+const STRIP_ROWS = 3; // rows shown before the strip scrolls
+
+// The notes of the file under the text: where (lines), the words it is
+// about, its first line. A click picks it: its mark in the text is
+// stronger. ctx: {t, uiFont, selected (id), onPick(note, cx), onDelete(note, cx)}
+export function notesStrip(notes, ctx) {
+  const { t } = ctx;
+  const row = (n) => {
+    const on = n.id === ctx.selected;
+    return h_flex()
+      .id(`pn-${n.id}`)
+      .h(STRIP_ROW)
+      .flex_none()
+      .mx(6)
+      .pl(10)
+      .pr(4)
+      .gap(6)
+      .items_center()
+      .rounded(7)
+      .cursor_pointer()
+      .when(on, (e) => e.bg(t.raised))
+      .when(!on, (e) => e.hover((s) => s.bg(t.hover)))
+      .on_click((_e, cx) => ctx.onPick(n, cx))
+      .child(
+        v_flex()
+          .flex_1()
+          .min_w(0)
+          .gap(1)
+          .child(
+            h_flex()
+              .gap(6)
+              .min_w(0)
+              .child(div().flex_none().text_size(11).text_color(t.accent).child(`note · ${noteLines(n, true)}`))
+              .when(Boolean(n.quote), (e) => e.child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(`“${n.quote.replace(/\s+/g, " ")}”`))),
+          )
+          .child(div().min_w(0).truncate().text_size(12).text_color(t.foreground).child(n.text.split("\n")[0] || " ")),
+      )
+      .child(iconButton(t, `pn-x-${n.id}`, "x", "Delete note", (cx) => ctx.onDelete(n, cx), { size: 18 }));
+  };
+  return v_flex()
+    .id("gitview-preview-notes")
+    .flex_none()
+    .h(Math.min(notes.length, STRIP_ROWS) * STRIP_ROW + 8) // a scroll area takes the height it is given, not its content's
+    .py(4)
+    .border_t(1)
+    .border_color(t.border)
+    .font_family(ctx.uiFont)
+    .overflow_y_scrollbar()
+    .children(notes.map(row));
 }

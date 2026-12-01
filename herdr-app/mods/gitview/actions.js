@@ -6,6 +6,7 @@ import { agents, openOverlay, setShared, shared } from "herdr";
 import { gv } from "./engine.js";
 import { tracer } from "./telemetry.js";
 import { notesOf } from "./shared.js";
+import { withQuote } from "./reviewmode.js";
 
 // Where stage, unstage and discard apply (the engine checks it too). The
 // Since view's Untracked section is the engine's `changes` section of
@@ -73,8 +74,9 @@ export const takeDiscard = takeConfirmed;
 export async function sendNotes(key, space) {
   const notes = key ? notesOf(key) : [];
   if (!notes.length) return false;
-  // The engine takes each note's side (`cached`), not our id or section.
-  const plain = notes.map(({ id, section, ...note }) => ({ ...note, cached: Boolean(note.cached) }));
+  // The engine takes each note's side (`cached`), not our id or section. A
+  // note on selected words (this fork) names them at the head of its text.
+  const plain = notes.map(({ id, section, quote, ...note }) => ({ ...note, text: withQuote(note.text, quote), cached: Boolean(note.cached) }));
   const { message } = await gv(["notes", "--", JSON.stringify(plain)]);
   const height = Math.min(420, 140 + 32 * Math.max(1, agents().length));
   openOverlay({ mod: "gitview-agents", kind: "dialog", modal: true, width: 460, height, props: { message, count: notes.length, space, key, ids: notes.map((n) => n.id) } });

@@ -82,14 +82,21 @@ of it out and brings back the stock Changes panel.
   ends with "diff cut at 5,000 lines".
 - **Preview**, for markdown, images, SVG and HTML: a `Diff | Preview`
   toggle in the header; markdown rendered, an image fitted, a changed image
-  before | after side by side.
+  before | after side by side. A Markdown preview takes notes on selected
+  words (this fork, `notes.js`): an accent **Note** pill in the header while
+  words are selected, the composer (104 px) above the text, the marks as
+  `highlight_range` (the theme's `ansi3` at 32 % or 45 %, 55 % or 70 % when
+  picked), and a strip under the text (40 px rows, three before it scrolls)
+  with the notes.
 - **Blame** (this fork), for every file that is text: the toggle is
   `Diff | Blame` (`Diff | Preview | Blame` for a file that previews). A gutter
   of 218 px (short sha in `accent`, author in `muted`, age in `dim`) on the
   first line of each run of one commit, a faint band on every other run, the
   line number, the line in syntax colours. "not committed" in `dim` for lines
   nobody committed. Under the lines, the cursor line's commit in full. Side by
-  side, whitespace and notes are of the diff and don't show.
+  side and whitespace are of the diff and don't show. Notes (this fork): `v`
+  or a drag selects lines (the `selection` tint), the composer and the cards
+  sit under the lines as in Diff (the rows are a display list, `blameDisplay`).
 - **cmd-g's tab** "gitview": the diff on the left, the list on the right.
 - **A review's tab** (this fork), "Review", opened by `local-review`: the same
   layout. Above the list's files the review bar (36 px high): "Review for `<session>` · `<title>`" (`foreground`), a `N notes`
@@ -129,7 +136,7 @@ of it out and brings back the stock Changes panel.
   or alt are left to the app.
 - **Diff pane keys**: `j`/`k`, page keys, `g`/`G`, the wheel and clicks move
   the cursor; `v` or a drag selects; `a` writes a note on the selection
-  (staged or unstaged diffs only); `s`/`u`/`x` act on the shown file; `J`/`K`
+  (staged or unstaged diffs only; in Blame and a Markdown Preview too, below); `s`/`u`/`x` act on the shown file; `J`/`K`
   the next or previous file (the list follows); `m` Diff or Preview; `|`
   inline or side by side; `w` hides or shows whitespace changes; `enter` the
   editor at the cursor's line; `esc` clears the selection. `m` goes through
@@ -137,7 +144,9 @@ of it out and brings back the stock Changes panel.
   `g`/`G`, the wheel and clicks move the cursor line; `enter` (or a double click)
   asks the list to open that line's commit (`gitview.ask` op `commit`, the list
   answers as History does); `b` blames the file before the line's commit (`esc`
-  goes back, one step at a time); `e` opens the editor at the line. Side by side the
+  goes back, one step at a time; `esc` clears a selection of lines first);
+  `v` and `a` select lines and note them (`annotateBlame`); `e` opens the
+  editor at the line. Side by side the
   cursor steps over rows (a removed line and the added one beside it are one
   row), a note is about the new side's lines and sits under the row, full
   width.
@@ -269,7 +278,9 @@ of it out and brings back the stock Changes panel.
   Settings kept for the next copy: `gitview.viewed` (the marks, with
   `gitview.viewedSeq`: a copy reads the list when it moved), `gitview.hideViewed`,
   `gitview.diffSide` (side by side), `gitview.diffWs` (whitespace hidden) and
-  `gitview.blame` (the pane shows Blame). `gitview.reviews` (this fork): a
+  `gitview.blame` (the pane shows Blame). `gitview.notes` (this fork) may hold
+  `quote` on a note (the words selected in a Markdown preview; sent at the
+  head of the note's text). `gitview.reviews` (this fork): a
   review tab's record (`reviewstore.js`: the item, its phase, the comments, where
   each was written, `rev` and `savedRev`).
 - **The binary** `mods/gitview/bin/herdr-gitview`, paths in
@@ -368,6 +379,9 @@ of it out and brings back the stock Changes panel.
 - cmd-shift-g hides the panel with its unit and shows it with the selected
   file; cmd-g opens, jumps to and closes the gitview tab.
 - A markdown file opens in Preview; a changed image shows before and after.
+- Notes work in Blame (lines) and in a Markdown Preview (selected words),
+  in plain gitview and in a review (this fork); a note written in one mode
+  shows in the others at its lines.
 - A diff review of `local-review` opens in a "Review" tab of gitview (this
   fork): the comparison of the item, the bar with Submit and Dismiss, notes
   on any diff saved as comments, outdated ones listed apart; a held, closed or
