@@ -29,8 +29,14 @@ const clock = typeof performance !== "undefined" && performance.now ? () => perf
 const round = (ms) => Math.round(ms * 10) / 10;
 
 // The shared gitview records: their sizes, and the tab's own entries
-// (views, handoff, editor, ask and answer hold paths, not text). Notes:
-// a count. The commit message is never in shared.
+// (views, handoff, editor hold paths, not text). Notes: a count. The
+// commit message is never in shared. An ask can carry a commit's subject
+// and an answer a message, so those two are cut to the fields that hold no
+// text (what is traced is only ids, paths, keys and timings).
+const TAB_PICK = {
+  ask: (a) => ({ seq: a?.seq, op: a?.op, at: a?.at, path: a?.view?.path ?? null }),
+  answer: (a) => ({ seq: a?.seq, msgLength: typeof a?.msg === "string" ? a.msg.length : 0 }),
+};
 const KEYS = ["views", "ask", "answer", "handoff", "editors", "cursor", "discards", "notes", "origins", "own", "changed", "ignored", "keys", "tree", "mark", "trace"];
 function sharedSnapshot(tab) {
   const sizes = {};
@@ -41,7 +47,7 @@ function sharedSnapshot(tab) {
     sizes[k] = JSON.stringify(v).length;
     if (k === "notes") mine.notes = Object.fromEntries(Object.entries(v).map(([key, list]) => [key, Array.isArray(list) ? list.length : 0]));
     else if (k === "discards") mine.discards = Object.keys(v).length;
-    else if (tab && v && typeof v === "object" && tab in v && ["views", "ask", "answer", "handoff", "editors", "cursor"].includes(k)) mine[k] = v[tab];
+    else if (tab && v && typeof v === "object" && tab in v && ["views", "ask", "answer", "handoff", "editors", "cursor"].includes(k)) mine[k] = TAB_PICK[k] ? TAB_PICK[k](v[tab]) : v[tab];
   }
   return { sizes, mine };
 }

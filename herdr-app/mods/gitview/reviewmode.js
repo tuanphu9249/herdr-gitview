@@ -26,11 +26,20 @@ export const MAX_CODE_LINES = 20;
 export const MAX_CODE_CHARS = 2000;
 const MAX_PATH = 4096;
 
+// Characters that show nothing or reorder what is shown: zero-width space,
+// joiners and marks (U+200B-200F), bidi embeds and overrides (U+202A-202E),
+// word joiner and invisible operators (U+2060-2064), bidi isolates
+// (U+2066-2069) and the byte order mark (U+FEFF). A title that carries them
+// can read as another text than the one that was sent (display spoofing).
+const HIDDEN = /[\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g;
+
 // Text from outside (an item, a diff, an agent) without control characters
-// (a newline and a tab stay when `multiline`), cut at `max` characters.
+// (a newline and a tab stay when `multiline`) and without those hidden ones,
+// cut at `max` characters. A line or paragraph separator is a control here.
 export function cleanText(value, max, { multiline = false } = {}) {
   let s = typeof value === "string" ? value : "";
-  s = multiline ? s.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "") : s.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ");
+  s = s.replace(HIDDEN, "");
+  s = multiline ? s.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029]/g, "") : s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ");
   return s.length > max ? `${s.slice(0, Math.max(0, max - 1))}…` : s;
 }
 
@@ -176,32 +185,69 @@ export function anchorOf(file, rows) {
 
 const numberOn = (side, r) => (side === "old" ? r.o : r.n);
 
+// What `locate` asks of one diff's rows, made once per diff (a diff load places
+// every note, and 500 notes of 20 identical lines each on 5,000 rows cost
+// seconds when each looks at every position): the texts of the rows that are
+// not folds, each text as a number (a comparison is a number test), where each
+// number is, and the matches of each code already found.
+const indexes = new WeakMap();
+function indexOf(rows) {
+  let ix = indexes.get(rows);
+  if (ix && ix.size === rows.length) return ix;
+  const at = [];
+  rows.forEach((r, i) => { if (r.k !== "fold") at.push(i); });
+  const texts = at.map((i) => rowText(rows[i]));
+  const ids = new Map();
+  const id = texts.map((t) => {
+    if (!ids.has(t)) ids.set(t, ids.size);
+    return ids.get(t);
+  });
+  ix = { size: rows.length, at, texts, ids, id, matches: new Map() };
+  indexes.set(rows, ix);
+  return ix;
+}
+
+// Every place the code's rows are in the diff, for a side: [{first, last,
+// line, end, gap: of the anchor's line}], in diff order.
+function matchesOf(ix, rows, anchor) {
+  const key = `${anchor.side}\n${anchor.code}`;
+  const known = ix.matches.get(key);
+  if (known) return known;
+  const want = anchor.code.split("\n").map((l) => l.slice(1));
+  // A code cut at the limit ends in the middle of its last line.
+  const cut = anchor.code.length >= MAX_CODE_CHARS;
+  const wid = want.map((w) => ix.ids.get(w) ?? -1);
+  const last = want.length - 1;
+  const out = [];
+  for (let p = 0; p + want.length <= ix.at.length; p++) {
+    let same = true;
+    for (let k = 0; k < want.length && same; k++) same = ix.id[p + k] === wid[k] || (cut && k === last && ix.texts[p + k].startsWith(want[k]));
+    if (!same) continue;
+    const run = ix.at.slice(p, p + want.length);
+    const nums = run.map((i) => numberOn(anchor.side, rows[i])).filter((n) => Number.isSafeInteger(n) && n > 0);
+    out.push({ first: run[0], last: run.at(-1), line: nums.length ? Math.min(...nums) : null, end: nums.length ? Math.max(...nums) : null });
+  }
+  ix.matches.set(key, out);
+  return out;
+}
+
 // Where the anchor's rows are in a diff's engine rows: {first, last (engine
 // indexes), line, endLine}, or null. The rows' texts are compared in order,
 // without their signs (a line that was added and is now unchanged still
 // holds); when the same rows are in several places, the one nearest to the
 // anchor's own line wins.
 export function locate(anchor, rows) {
-  const want = String(anchor?.code ?? "").split("\n").map((l) => l.slice(1));
-  if (!anchor?.code || !want.length) return null;
-  const at = [];
-  rows.forEach((r, i) => { if (r.k !== "fold") at.push(i); });
-  const texts = at.map((i) => rowText(rows[i]));
-  // A code cut at the limit ends in the middle of its last line.
-  const cut = anchor.code.length >= MAX_CODE_CHARS;
+  if (!anchor?.code) return null;
   let best = null;
-  for (let p = 0; p + want.length <= at.length; p++) {
-    let same = true;
-    for (let k = 0; k < want.length && same; k++) same = texts[p + k] === want[k] || (cut && k === want.length - 1 && texts[p + k].startsWith(want[k]));
-    if (!same) continue;
-    const run = at.slice(p, p + want.length);
-    const nums = run.map((i) => numberOn(anchor.side, rows[i])).filter((n) => Number.isSafeInteger(n) && n > 0);
-    const line = nums.length ? Math.min(...nums) : null;
-    const gap = line === null ? Infinity : Math.abs(line - anchor.line);
-    if (!best || gap < best.gap) best = { gap, run, line, end: nums.length ? Math.max(...nums) : null };
+  let bestGap = Infinity;
+  for (const m of matchesOf(indexOf(rows), rows, anchor)) {
+    const gap = m.line === null ? Infinity : Math.abs(m.line - anchor.line);
+    if (!best || gap < bestGap) {
+      best = m;
+      bestGap = gap;
+    }
   }
-  if (!best) return null;
-  return { first: best.run[0], last: best.run.at(-1), line: best.line, endLine: best.end };
+  return best && { first: best.first, last: best.last, line: best.line, endLine: best.end };
 }
 
 // The anchor's lines lie inside a fold (unchanged lines the diff doesn't

@@ -273,6 +273,7 @@ The footer shows the keys that work right now; `?` lists them all.
 | `v`, `a` | blame | Select lines, write a note on them (this fork) |
 | `a` | preview (Markdown) | Write a note on the words selected with the mouse, or on the whole file when none are selected (this fork) |
 | `esc` | blame | Clear the selected lines; then go back to the later blame (this fork) |
+| `o` | preview (Markdown), after a click on a link | Open the link the footer shows (http, https, mailto only); any other key cancels (this fork) |
 | `p` | list, diff | Send the notes to an agent (off in a review) |
 | `S` | list, diff, in a review | Submit the review: Approve or Request changes (this fork) |
 | `X` | list, diff, in a review | Dismiss the review, after a confirm (this fork) |
@@ -291,6 +292,67 @@ gitview reads the same `config.toml` as the TUI plugin,
 these apply: `editor`, `base`, `context_lines`, `show_untracked` and
 `view_width_percent` (the diff pane's width). See
 [TUI.md](TUI.md#configuration) for each key. Colors follow the app's theme.
+
+## Safety (this fork)
+
+What gitview guards against, and what it does not. A repo, a document and a
+review can come from an agent, so none of them is trusted.
+
+**Guarded**
+
+- **No network of its own.** Neither the mods nor the engine open a
+  connection. `herdr-app/test/egress.test.mjs` scans every mod file and
+  `src/**/*.rs` for network APIs and for programs they start, and it fails on
+  a new one that has no row with a reason.
+- **A repo's git config does not run programs.** Every git call of the engine
+  has `-c core.fsmonitor=false`. Diff, log, show and blame calls have
+  `--no-textconv` and, where git has it, `--no-ext-diff`. Blame of a file in
+  the working tree names every `filter.<name>.clean`, `smudge` and `process`
+  of the config and turns it off for that one call. A test repo whose config
+  names programs that write a marker file shows none of them runs
+  (`tests/git_config_guard.rs`).
+- **A link out of the repo is not read.** Blame and Preview refuse a file whose
+  real place is outside the repo root, with a one-line reason. A link to a file
+  inside the repo is read as before.
+- **A Markdown Preview makes no request and runs no HTML.** Raw HTML shows as
+  text. An image that names a URL (http, https, `//host`, any scheme, an
+  absolute path) is not loaded: it shows as a link. Images with a relative
+  file path load as before. A click on a link opens nothing: the footer shows
+  the address and `press o to open`. Only http, https and mailto open. An
+  address with a space, a control character or a bidi character is refused.
+  An HTML file shows as its source, not rendered.
+- **No review title, commit subject or note text goes to the trace.** The
+  trace (on by default; the "gitview: tracing" command turns it off) holds ids,
+  paths, keys and timings; an error line can still hold a message of git or of
+  `local-review` (`herdr-app/test/telemetry.test.mjs`).
+- **Text that comes from a review is cleaned.** Control characters, bidi
+  controls and zero-width characters are removed from titles, names and
+  comment text before they are shown.
+- **Placing a review's notes is linear.** 500 notes on a 5,000-row diff take
+  about 10 ms. A review holds 500 comments at most; the 501st is refused with
+  one line.
+
+**Not guarded**
+
+- **Status and diff still run a clean filter** that the config names. They
+  need its output to tell a changed file from an unchanged one: with the
+  filter off, every file of a Git LFS repo would show as modified. A repo
+  config that an agent can write can still name a program there. Blame of a
+  working-tree file does not run one (see above); it finds the filters in the
+  config that `git config --get-regexp` reads.
+- **A link out of a remote space is checked by a shell script** that needs
+  `realpath` or `readlink -f` on that machine; without them any link is
+  refused. This was tested on a local `sh` only.
+- **A Markdown renderer may read an image in a case the check does not see**
+  (for instance a bracket inside a code span). The check then changes the
+  image too: a harmless space shows where its `!` was. A document in HTML
+  blocks that the app renders as images by itself is not seen.
+- **The question dialog runs the steps its opener names** (`gitview-ask`, used
+  to close an editor). Any process that can open an app overlay with props can
+  name a program.
+- **A review's verdict is not tied to a person.** gitview submits through
+  `local-review json submit`, which any process of the same user can call. The
+  fix is in `local-review`, not here.
 
 ## Limitations
 

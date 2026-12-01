@@ -18,6 +18,7 @@ import { appHome } from "herdr";
 import * as fs from "fs/promises";
 import { gv, onArgs } from "./engine.js";
 import { iconButton, noteLines, pill } from "./chrome.js";
+import { safeMarkdown } from "./links.js";
 
 const KINDS = {
   md: "markdown", markdown: "markdown", mdx: "markdown",
@@ -55,6 +56,7 @@ function reason(r) {
   if (r.kind === "too_big") return `too big to preview (${(r.bytes / 1048576).toFixed(1)} MB)`;
   if (r.kind === "missing") return "not there on that side";
   if (r.kind === "binary") return "not text";
+  if (r.kind === "refused") return r.reason;
   return `can't preview a ${r.kind}`;
 }
 
@@ -115,16 +117,29 @@ async function prune(keep) {
   }
 }
 
+// A file shown as its text: a code block whose fence is longer than any run of
+// backticks in it.
+export function asSource(text) {
+  const run = Math.max(0, ...[...String(text ?? "").matchAll(/`+/g)].map((m) => m[0].length));
+  const fence = "`".repeat(Math.max(3, run + 1));
+  return `${fence}html\n${text}\n${fence}`;
+}
+
 // The Markdown a Preview shows takes notes on selected words (this fork): its
 // `marks` ([{start, end, color}]: source offsets, highlight_range) show where
 // notes are, `onSelect(selection, cx)` hears the selection (on_selection_change),
 // `top` (the composer) goes above the text and `strip` (the notes) under it.
-// Images and HTML are drawn as they were: no marks, no selection events.
+// Images are drawn as they were: no marks, no selection events.
 //
-// The body: ctx {t, uiFont, narrow, marks, onSelect, top, strip}.
+// A document may not make the app do anything by itself (links.js): raw HTML
+// in Markdown is shown as text, an image that is not a relative file is a link
+// (never loaded), a click on a link calls `onLink(url, cx)` and opens nothing,
+// and an HTML file is shown as its source (HTML would load what it names).
+//
+// The body: ctx {t, uiFont, narrow, marks, onSelect, onLink, top, strip}.
 export function previewBody(p, ctx) {
   const { t } = ctx;
-  const tag = p.deleted ? pill(t, "deleted") : null;
+  const tag = p.deleted ? pill(t, "deleted") : p.kind === "html" ? pill(t, "source (not rendered)") : null;
   if (p.kind === "image") {
     const shot = (img, caption) =>
       v_flex()
@@ -144,7 +159,8 @@ export function previewBody(p, ctx) {
       .gap(14)
       .children(p.before ? [shot(p.before, `before · ${sideName(p.beforeSide)}`), now] : [now]);
   }
-  let text = p.kind === "html" ? TextView.html("gitview-preview-text", p.text) : TextView.markdown("gitview-preview-text", p.text);
+  let text = TextView.markdown("gitview-preview-text", p.kind === "html" ? asSource(p.text) : safeMarkdown(p.text)).raw_html(false);
+  if (ctx.onLink) text = text.on_link_click((url, cx) => ctx.onLink(url, cx));
   if (p.kind === "markdown") {
     for (const m of ctx.marks ?? []) text = text.highlight_range(m.start, m.end, m.color);
     if (ctx.onSelect) text = text.on_selection_change(ctx.onSelect);

@@ -4,6 +4,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readdir, readFile, rm } from "node:fs/promises";
 const { Tracer, shortArgs, traceDir } = await import("../mods/gitview/telemetry.js");
+const { ask } = await import("../mods/gitview/shared.js");
+const { confirmAsk, confirmDiscard } = await import("../mods/gitview/actions.js");
 
 const lines = async () => {
   const out = [];
@@ -80,4 +82,27 @@ test("renders: one summary per 10 s with count and max, a line for a render over
   const sum = got.find((l) => l.n);
   assert.equal(sum.n, 6);
   assert.ok(sum.max >= 16);
+});
+
+// G-1 and G-2 of the audit: a review title and a commit subject were traced. Run both cases, then read every byte
+// that would be written.
+test("no review title and no commit subject reaches the trace: ids, paths and keys only (G-1, G-2)", async () => {
+  await fresh();
+  const tr = new Tracer("list", () => ({ tab: "t1" }));
+  // G-1: the dismiss ask of a review (its detail holds the title).
+  confirmAsk("gitview", { title: "Dismiss this review?", detail: "SECRET-TITLE migration plan: it closes and nothing goes to the agent.", verb: "dismiss", traced: "r_0123456789ab" }, { tab: "t1", id: "r_0123456789ab" });
+  // The discard ask still names its paths.
+  confirmDiscard("gitview", "src/a.rs", { paths: ["src/a.rs"] });
+  // G-2: Blame's enter asks the list for a commit (the ask holds its subject); a warn then takes a snapshot.
+  ask("t1", "commit", { path: "a.rs" }, { commit: { sha: "abc", short: "abc", subject: "SECRET-SUBJECT payroll fix" } });
+  world.shared["gitview.answer"] = { t1: { seq: 1, msg: "SECRET-MSG" } };
+  tr.warn("gitview: something slow");
+  await tr.flush();
+  const text = JSON.stringify(await lines());
+  assert.ok(!/SECRET/.test(text), text);
+  assert.match(text, /r_0123456789ab/); // the id is traced
+  assert.match(text, /src\/a\.rs/); // the discard's path is traced
+  const snap = (await lines()).find((l) => l.kind === "snapshot");
+  assert.deepEqual(snap.shared.mine.ask, { seq: 1, op: "commit", at: snap.shared.mine.ask.at, path: "a.rs" });
+  assert.deepEqual(snap.shared.mine.answer, { seq: 1, msgLength: 10 });
 });

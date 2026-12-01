@@ -31,13 +31,15 @@ export function opsFor(section) {
 // action is goes in shared "gitview.discards" by token, so whichever copy
 // hears it does it, once. A token without its record (cancelled long ago,
 // or made up) does nothing. `verb`: "discard", or "dismiss" (a review's).
+// `traced`: what the trace line says about it. Only ids and paths: the
+// detail can hold a review's title, which is not traced.
 const DISCARD_MS = 10 * 60 * 1000;
-export function confirmAsk(mod, { title, detail, verb }, payload) {
+export function confirmAsk(mod, { title, detail, verb, traced }, payload) {
   const token = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
   const now = Date.now();
   const all = Object.fromEntries(Object.entries(shared("gitview.discards") ?? {}).filter(([, r]) => now - r.at < DISCARD_MS));
   setShared("gitview.discards", { ...all, [token]: { mod, verb, at: now, payload } });
-  tracer().line("state", { [`${verb}Ask`]: token, what: String(detail).slice(0, 200) });
+  tracer().line("state", { [`${verb}Ask`]: token, what: String(traced ?? "").slice(0, 200) });
   openOverlay({
     mod: "confirm",
     kind: "dialog",
@@ -49,7 +51,7 @@ export function confirmAsk(mod, { title, detail, verb }, payload) {
 }
 
 export function confirmDiscard(mod, what, payload) {
-  confirmAsk(mod, { title: "Discard changes?", detail: `${what}: this can't be undone.`, verb: "discard" }, payload);
+  confirmAsk(mod, { title: "Discard changes?", detail: `${what}: this can't be undone.`, verb: "discard", traced: what }, payload);
 }
 
 // The action a `<verb>:<token>` command confirms (taken: it runs once), or

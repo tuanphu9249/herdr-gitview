@@ -139,6 +139,9 @@
 //!     an image); the size is checked before anything is read;
 //!   - `{kind: "missing"}`: the path isn't a file on that side (deleted,
 //!     not added yet, a folder, a root commit's parent).
+//!   - `{kind: "refused", reason}`: the worktree file is a link whose
+//!     target is outside the repo; it is not read. (A link to a file
+//!     inside the repo is read.)
 //!
 //!   `bytes` is the file's size. On `--on M` the bytes come through `hc
 //!   exec` unchanged (it passes stdout through as is); a failed call is an
@@ -176,7 +179,8 @@
 //!   commit), file (its path in that commit), previous: {sha, path} | null}`;
 //!   `previous` is what "blame before this change" asks for. Refused (never
 //!   an error): a file over 20,000 lines or 2 MiB, a binary file, a path that
-//!   is not there. A file git doesn't have yet is all `uncommitted`.
+//!   is not there, a link whose target is outside the repo. A file git
+//!   doesn't have yet is all `uncommitted`.
 //! - `commit-files --repo DIR --sha SHA [--on M]` → `{files: [FILE]}` (the
 //!   commit vs its first parent).
 //! - `nvim --repo DIR --path P --line N [--tab T] [--space S] [--shown

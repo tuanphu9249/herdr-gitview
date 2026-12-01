@@ -25,6 +25,7 @@ export const layout = () => w.layout ?? null;
 export const run = (name, args) => { w.runs.push([name, args ?? null]); };
 export const notify = () => {};
 export const theme = () => ({});
+export const window = () => w.window ?? null;
 export const settings = () => ({});
 export const agents = () => [];
 export const appHome = () => "/tmp/gv-test-home";
@@ -43,7 +44,14 @@ const el = () => new Proxy({}, { get: (t, k) => (k === "when" ? (c, f) => (c ? f
 const factory = () => el();
 export const div = factory, svg = factory, image = factory, h_flex = factory, v_flex = factory;
 export const PathBuilder = { fill: factory, stroke: factory }, Background = { solid: factory };
-export const Input = { new: factory }, Textarea = { new: factory }, TextView = { new: factory, markdown: factory, html: factory };
+// A TextView records what it was given and every method called on it (globalThis.__gvTextViews), for tests of what a document may make it do.
+const textView = (kind) => (id, text) => {
+  const rec = { kind, id, text, calls: [] };
+  (globalThis.__gvTextViews ??= []).push(rec);
+  const self = new Proxy({}, { get: (t, k) => (k === "when" ? (c, f) => (c ? f(self) : self) : (...args) => (rec.calls.push([k, ...args]), self)) });
+  return self;
+};
+export const Input = { new: factory }, Textarea = { new: factory }, TextView = { new: factory, markdown: textView("markdown"), html: textView("html") };
 export const InputState = { new: factory }, TextareaState = { new: factory };
 export const Popover = { new: factory }, ScrollHandle = { new: factory };
 export class View {}

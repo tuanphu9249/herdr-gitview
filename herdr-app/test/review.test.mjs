@@ -591,3 +591,42 @@ test("dismiss goes through the client; release gives the lease back once", async
   assert.equal(other.calls.filter((c) => c[0] === "lease" && c[3] === true).length, 1);
   void calls;
 });
+
+// ---- the cost of placing notes (G-6) and the text that is shown (G-8) ----------------------------
+
+test("500 notes of 20 identical lines on a 5,000-row diff are placed in well under a second (G-6)", () => {
+  const rows = Array.from({ length: 5000 }, (_, i) => ctx(i + 1, i + 1, "}"));
+  const code = Array.from({ length: 20 }, () => " }").join("\n");
+  const comments = Array.from({ length: 500 }, (_, i) => ({ id: `c_${i.toString(16).padStart(8, "0")}`, type: "comment", body: "x", anchor: { file: "a.js", side: "new", line: 1 + i * 9, code }, createdAt: 1 }));
+  const t0 = performance.now();
+  const placed = mode.placeNotes(comments, "a.js", rows);
+  mode.evaluate(comments, {}, "a.js", "changes", rows);
+  const ms = performance.now() - t0;
+  assert.equal(placed.length, 500);
+  // Each note is at the rows nearest to its own line (the same answer as a scan of every position).
+  assert.equal(placed[0].start, 1);
+  assert.equal(placed[100].start, 901);
+  // The audit measured 800 ms each before the fix; the bound is loose (a slow machine, a parallel run).
+  assert.ok(ms < 400, `placing and evaluating took ${ms.toFixed(0)} ms`);
+});
+
+test("a diff's rows are looked at again when they change (the index is per rows array)", () => {
+  const a = { file: "a.js", side: "new", line: 1, code: " x" };
+  const rows = [ctx(1, 1, "x")];
+  assert.equal(mode.locate(a, rows).first, 0);
+  assert.equal(mode.locate(a, [ctx(1, 1, "y")]), null);
+  rows.push(ctx(2, 2, "z"));
+  assert.equal(mode.locate({ ...a, code: " z" }, rows).first, 1);
+});
+
+test("cleanText removes bidi controls and zero-width characters, in a line and in several (G-8)", () => {
+  const spoof = "a\u202eb\u202ac\u2066d\u2069e\u200bf\u200cg\u200dh\u200ei\u200fj\u2060k\ufeffl";
+  assert.equal(mode.cleanText(spoof, 100), "abcdefghijkl");
+  assert.equal(mode.cleanText(spoof, 100, { multiline: true }), "abcdefghijkl");
+  assert.equal(mode.cleanText("one\ntwo\tx\u202e", 100, { multiline: true }), "one\ntwo\tx");
+  assert.equal(mode.cleanText("a\u2028b\u2029c", 100), "a b c");
+  // Comments from outside are cleaned by the same function.
+  const c = mode.readComment({ id: "c_00000001", type: "general", body: "ok\u202egnp.exe" });
+  assert.equal(c.body, "okgnp.exe");
+  assert.equal(mode.withQuote("t", "q\u200b\u202ew"), "on “qw”: t");
+});

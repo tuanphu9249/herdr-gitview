@@ -130,6 +130,9 @@ pub fn blame(
                 MAX_BYTES / 1_048_576
             )));
         }
+        Contents::Outside => {
+            return Ok(refused(crate::appfile::outside_reason(&name)));
+        }
         Contents::Bytes(bytes) => bytes,
     };
     let Some(text) = std::str::from_utf8(&bytes)

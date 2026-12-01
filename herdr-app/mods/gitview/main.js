@@ -1600,7 +1600,7 @@ export default class GitList extends View {
     const tab = this.tab();
     const rec = reviewIn(tab);
     if (!rec || !this.reviewing()) return this.flash.set(rec?.message || "there is no review in this tab");
-    confirmAsk("gitview", { title: "Dismiss this review?", detail: `${rec.title || "This review"}: it closes and nothing goes to the agent.`, verb: "dismiss" }, { tab, id: rec.id });
+    confirmAsk("gitview", { title: "Dismiss this review?", detail: `${rec.title || "This review"}: it closes and nothing goes to the agent.`, verb: "dismiss", traced: rec.id }, { tab, id: rec.id });
   }
 
   // The confirm dialog's reply, heard by any copy of the list: the review it

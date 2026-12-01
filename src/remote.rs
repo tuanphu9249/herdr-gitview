@@ -44,6 +44,11 @@ pub fn git_bin() -> &'static OsStr {
     })
 }
 
+/// Put before the arguments of every git call. A repo's own config (an agent
+/// may have written it) can name a program for `core.fsmonitor`, and git runs
+/// it on `status` and `diff`; nothing of ours needs that daemon.
+pub const GIT_SAFE: [&str; 2] = ["-c", "core.fsmonitor=false"];
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Machine {
     #[default]
@@ -88,7 +93,13 @@ const READ: &str = r#"[ -e "$1" ] || exit 44; exec cat -- "$1""#;
 /// Exit code of [`READ_AT_MOST`] for a file over the limit (its size on
 /// stdout).
 const TOO_BIG: i32 = 45;
-const READ_AT_MOST: &str = r#"[ -f "$1" ] || exit 44; n=$(($(wc -c < "$1"))) || exit 1; [ "$n" -le "$2" ] || { echo "$n"; exit 45; }; exec cat -- "$1""#;
+/// Exit code of [`READ_AT_MOST`] for a file whose real place is outside the
+/// folder it runs in (a link out).
+const OUTSIDE: i32 = 46;
+/// Where a link out is caught there: the file's real path (`realpath`, else
+/// `readlink -f`) must lie under the folder's. Without either program, a link
+/// is refused (it can't be told where it goes).
+const READ_AT_MOST: &str = r#"[ -f "$1" ] || exit 44; root=$(pwd -P); real=$(realpath -- "$1" 2>/dev/null || readlink -f -- "$1" 2>/dev/null); if [ -n "$real" ]; then case "$real" in "$root"/*) ;; *) exit 46;; esac; elif [ -L "$1" ]; then exit 46; fi; n=$(($(wc -c < "$1"))) || exit 1; [ "$n" -le "$2" ] || { echo "$n"; exit 45; }; exec cat -- "$1""#;
 
 /// A file's bytes, read only up to a limit.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,6 +108,8 @@ pub enum Contents {
     Missing,
     /// Over the limit: its size, nothing read.
     TooBig(u64),
+    /// A link whose target is outside the folder: nothing read.
+    Outside,
     Bytes(Vec<u8>),
 }
 
@@ -158,11 +171,13 @@ impl Machine {
                 cmd.arg("-C")
                     .arg(dir)
                     .env("GIT_OPTIONAL_LOCKS", "0")
+                    .args(GIT_SAFE)
                     .args(args);
                 cmd
             }
             Machine::On(m) => {
                 let mut argv = vec!["git", "--no-optional-locks"];
+                argv.extend(GIT_SAFE);
                 argv.extend(args);
                 Machine::hc_exec(m, dir, run, &argv)
             }
@@ -215,6 +230,14 @@ impl Machine {
                 if !meta.is_file() {
                     return Ok(Contents::Missing);
                 }
+                // A link out of the folder (an untracked `x.md -> ~/secret`)
+                // is not the repo's file: refuse it. A link inside is read.
+                let real = full.canonicalize().ok();
+                if !real
+                    .is_some_and(|real| dir.canonicalize().is_ok_and(|root| real.starts_with(root)))
+                {
+                    return Ok(Contents::Outside);
+                }
                 if meta.len() > max {
                     return Ok(Contents::TooBig(meta.len()));
                 }
@@ -236,6 +259,7 @@ impl Machine {
                 match out.status.code() {
                     Some(0) => Ok(Contents::Bytes(out.stdout)),
                     Some(MISSING) => Ok(Contents::Missing),
+                    Some(OUTSIDE) => Ok(Contents::Outside),
                     Some(TOO_BIG) => Ok(Contents::TooBig(
                         String::from_utf8_lossy(&out.stdout)
                             .trim()
@@ -533,5 +557,36 @@ mod tests {
                 Some(None), // too big to count
             ]
         );
+    }
+
+    /// The script a remote read runs (here, in `sh`, in a folder): a file
+    /// inside reads, a link out of the folder gives exit 46.
+    #[cfg(unix)]
+    #[test]
+    fn the_remote_read_script_refuses_a_link_out_of_the_folder() {
+        use std::os::unix::fs::symlink;
+        let base = std::env::temp_dir().join(format!("gv-read-script-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo = base.join("repo");
+        std::fs::create_dir_all(repo.join("sub")).unwrap();
+        std::fs::write(base.join("secret"), "S").unwrap();
+        std::fs::write(repo.join("a"), "A").unwrap();
+        symlink(base.join("secret"), repo.join("out")).unwrap();
+        symlink("a", repo.join("in")).unwrap();
+        symlink(&base, repo.join("sub/up")).unwrap();
+        let run = |name: &str| {
+            Command::new("sh")
+                .args(["-c", READ_AT_MOST, "sh", name, "100"])
+                .current_dir(&repo)
+                .output()
+                .unwrap()
+        };
+        let code = |name: &str| run(name).status.code();
+        assert_eq!(run("a").stdout, b"A");
+        assert_eq!(run("in").stdout, b"A");
+        assert_eq!(code("out"), Some(OUTSIDE));
+        assert_eq!(code("sub/up/secret"), Some(OUTSIDE));
+        assert_eq!(code("nope"), Some(MISSING));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

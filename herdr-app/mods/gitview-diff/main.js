@@ -19,7 +19,7 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex, TextareaState } from "gpui-base";
-import { focused, props, setShared, settings, shared, spaces, theme } from "herdr";
+import { exec, focused, props, setShared, settings, shared, spaces, theme, window } from "herdr";
 import { Tracer, run } from "./telemetry.js";
 import { gv, message } from "./engine.js";
 import { baseSection, diffArgs, isDark, isFolderFile, sameFile, sameShown } from "./model.js";
@@ -35,6 +35,7 @@ import { Scroller } from "./scroller.js";
 import { diffHeader, footer } from "./chrome.js";
 import { actionFor, chipsOf, toggleKeys } from "./keymap.js";
 import { loadPreview, notesStrip, previewBody, previewKind } from "./preview.js";
+import { linkChoice, linkPrompt, openCommand } from "./links.js";
 import * as diffs from "./diffview.js";
 import { beforeSpec, blameArgs, blameKey, blameRows, blameSpec } from "./blame.js";
 import { blameInfo, renderBlameRow } from "./blameview.js";
@@ -142,6 +143,7 @@ export default class GitDiff extends View {
     this.bdragging = false;
     this.blameShown = null; // {rows, key, display}: Blame's rows with the notes, measured
     this.pvSel = null; // the Preview's selection: {range, text} (kept until a new one, esc or a note: Herdr reports null when a button is clicked)
+    this.link = null; // a link of the Preview waiting for `o`: {url, text: its line in the footer}
     this.pvPicked = null; // the note picked in the Preview's strip (its mark is stronger)
     this.diffView = null; // the view `diff` is of
     this.lastBody = null; // "diff" | "preview": what the body showed last
@@ -348,6 +350,7 @@ export default class GitDiff extends View {
       t, uiFont, narrow: this.width < 560,
       marks: notes.filter((n) => n.from !== null).map((n) => ({ start: n.from, end: n.to, color: markColour(t, this.dark, n.id === this.pvPicked) })),
       onSelect: (s, cx) => this.pvSelect(s, cx),
+      onLink: (url, cx) => this.pvLink(url, cx),
       top: this.pendingNoteFor("preview") ? diffs.renderRow({ composer: true }, { t, uiFont, composer: this.composer, pending: this.pendingNote }) : null,
       strip: notes.length
         ? notesStrip(notes, {
@@ -1049,6 +1052,37 @@ export default class GitDiff extends View {
     cx.notify();
   }
 
+  // A click on a link of the Preview opens nothing: the footer shows the whole
+  // address and waits for `o` (links.js). The keyboard comes to the pane, so
+  // that the key reaches it.
+  pvLink(url, cx) {
+    const choice = linkChoice(url);
+    this.focusHere(cx);
+    if (!choice.open) {
+      this.link = null;
+      this.flash.set(choice.why);
+    } else {
+      this.link = { url: choice.url, text: linkPrompt(choice.url) };
+      this.flash.set(this.link.text);
+    }
+    cx.notify();
+  }
+
+  // `o` while a link is waiting (and its line is still in the footer): open it
+  // in the system browser, as one argument, no shell. Any other key cancels it.
+  linkKey(k) {
+    const link = this.link;
+    this.link = null;
+    if (!link) return false;
+    const waiting = this.flash.text === link.text;
+    if (waiting) this.flash.clear();
+    if (k !== "o" || !waiting) return false;
+    const open = openCommand(window()?.platform, link.url);
+    if (!open) this.flash.set("this system has no way to open a link from here");
+    else exec(open[0], open[1]).catch(() => this.flash.set("the link could not be opened"));
+    return true;
+  }
+
   deleteNote(n, cx) {
     if (n.review) removeComment(this.tab(), n.id);
     else removeNotes(this.notesKey(), [n.id]);
@@ -1100,6 +1134,7 @@ export default class GitDiff extends View {
   key(e, cx) {
     const k = keyName(e);
     if (!k) return false;
+    if (this.link && this.linkKey(k)) return true;
     if (this.pendingNote) {
       if (k !== "escape") return false; // the composer types
       this.pendingNote = null;

@@ -90,6 +90,10 @@ pub enum FileOut {
         bytes: u64,
     },
     Missing,
+    /// Not read, and why (one line): a link that leads out of the repo.
+    Refused {
+        reason: String,
+    },
 }
 
 /// The reply with its `hash` (of the kind and the bytes read, so the same
@@ -113,6 +117,11 @@ pub enum Reply {
 fn image_ext(path: &Path) -> Option<String> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     IMAGES.contains(&ext.as_str()).then_some(ext)
+}
+
+/// Why a file that is a link out of the repo is not read.
+pub(crate) fn outside_reason(name: &str) -> String {
+    format!("{name} is a link to a file outside the repo, so it is not read")
 }
 
 /// `path` as given, when it stays inside the repo: relative, no `..`.
@@ -154,6 +163,16 @@ pub fn file(
             return Ok(reply(
                 FileOut::TooBig { bytes: n },
                 &[b"too_big", &n.to_le_bytes()],
+                unless,
+            ));
+        }
+        Contents::Outside => {
+            let reason = outside_reason(&path.to_string_lossy());
+            return Ok(reply(
+                FileOut::Refused {
+                    reason: reason.clone(),
+                },
+                &[b"refused", reason.as_bytes()],
                 unless,
             ));
         }

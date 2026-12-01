@@ -833,11 +833,23 @@ impl Repo {
         show_untracked: bool,
         folders: bool,
     ) -> Result<Vec<FileEntry>> {
-        let raw = self.git(&["diff", merge_base, "--name-status", "-z", "-M"])?;
+        let raw = self.git(
+            &[
+                &["diff", merge_base, "--name-status", "-z", "-M"][..],
+                &NO_DRIVERS[..],
+            ]
+            .concat(),
+        )?;
         let mut entries = parse_name_status(&raw)?;
 
         let mut stats: HashMap<PathBuf, Option<(u32, u32)>> = HashMap::new();
-        let numstat = self.git(&["diff", merge_base, "--numstat", "-z", "-M"])?;
+        let numstat = self.git(
+            &[
+                &["diff", merge_base, "--numstat", "-z", "-M"][..],
+                &NO_DRIVERS[..],
+            ]
+            .concat(),
+        )?;
         for (path, stat) in parse_numstat(&numstat) {
             merge_stat(&mut stats, path, stat);
         }
@@ -865,7 +877,8 @@ impl Repo {
             if folders && untracked_count_nul(&raw) > UNTRACKED_FILES_MAX {
                 // `--directory` gives a wholly untracked folder as one
                 // `folder/`, as git status does.
-                raw = self.git(&[&others[..], &["--directory", "--no-empty-directory"][..]].concat())?;
+                raw = self
+                    .git(&[&others[..], &["--directory", "--no-empty-directory"][..]].concat())?;
             }
             let paths: Vec<PathBuf> = String::from_utf8_lossy(&raw)
                 .split('\0')
@@ -908,7 +921,7 @@ impl Repo {
     /// index when `rev` is `":0"`. `None` when the path doesn't exist there.
     pub fn file_at(&self, rev: &str, path: &Path) -> Result<Option<String>> {
         let spec = format!("{rev}:{}", path.to_string_lossy());
-        let out = self.git_lenient(&["show", &spec])?;
+        let out = self.git_lenient(&["show", "--no-textconv", "--no-ext-diff", &spec])?;
         if !out.status.success() {
             // hc's own failure (the machine dropped) answers in JSON.
             let stderr = String::from_utf8_lossy(&out.stderr);
@@ -1033,6 +1046,7 @@ impl Repo {
         let skip = skip.to_string();
         let since = q.since.map(|s| format!("^{s}"));
         let mut args = vec!["--literal-pathspecs", "log", "-z", "--decorate=full"];
+        args.extend(NO_DRIVERS);
         args.push("--format=%H%x00%P%x00%h%x00%an%x00%ad%x00%s%x00%ar%x00%D%x00");
         args.extend(["--date=short", "-n", &n, "--skip", &skip]);
         if q.date_order {
@@ -1063,15 +1077,70 @@ impl Repo {
     /// `git blame --porcelain` of `path` as of `rev`, or of the working tree
     /// (see [`crate::blame`]). `rev` must have passed `blame::check_rev`.
     pub fn blame_porcelain(&self, rev: Option<&str>, path: &str) -> Result<String> {
-        let mut args = vec!["blame", "--porcelain"];
+        // Blame of a working-tree file runs the repo's clean filter on it, and
+        // a filter is a program the repo's config names. A `-c` that empties
+        // each configured filter keeps git from running one (an empty command
+        // is no filter; `required` off keeps git from dying on that).
+        let overrides = match rev {
+            None => self.filter_overrides()?,
+            Some(_) => Vec::new(),
+        };
+        let mut args: Vec<&str> = overrides.iter().map(String::as_str).collect();
+        args.extend(["blame", "--porcelain", "--no-textconv"]);
         args.extend(rev);
         args.extend(["--", path]);
         Ok(String::from_utf8_lossy(&self.git(&args)?).into_owned())
     }
 
+    /// `-c filter.<name>.clean= …` for every filter the config names (in any
+    /// file git reads), so git runs none of them. Status and diff still run
+    /// them: they need the filter's output to tell a changed file from an
+    /// unchanged one (see the README's Safety section).
+    fn filter_overrides(&self) -> Result<Vec<String>> {
+        let out = self.git_lenient(&[
+            "config",
+            "--null",
+            "--get-regexp",
+            r"^filter\..*\.(clean|smudge|process)$",
+        ])?;
+        // Exit 1: no such key.
+        if !out.status.success() && out.status.code() != Some(1) {
+            bail!(
+                "git config: {}",
+                first_line(&String::from_utf8_lossy(&out.stderr))
+            );
+        }
+        let mut names: Vec<String> = String::from_utf8_lossy(&out.stdout)
+            .split('\0')
+            .filter_map(|entry| entry.split('\n').next())
+            .filter_map(|key| {
+                let name = [".clean", ".smudge", ".process"]
+                    .iter()
+                    .find_map(|var| key.strip_suffix(var))?;
+                Some(name.to_string())
+            })
+            .collect();
+        names.sort();
+        names.dedup();
+        Ok(names
+            .iter()
+            .flat_map(|name| {
+                ["clean", "smudge", "process", "required"].map(|var| {
+                    let value = if var == "required" { "false" } else { "" };
+                    format!("{name}.{var}={value}")
+                })
+            })
+            .flat_map(|setting| ["-c".to_string(), setting])
+            .collect())
+    }
+
     /// Files changed by one commit (vs its parent; root commits work too).
     pub fn commit_files(&self, sha: &str) -> Result<Vec<FileEntry>> {
-        let common = ["diff-tree", "-r", "--root", "--no-commit-id", "-z", "-M"];
+        let common = [
+            &["diff-tree", "-r", "--root", "--no-commit-id", "-z", "-M"][..],
+            &NO_DRIVERS[..],
+        ]
+        .concat();
         let raw = self.git(&[&common[..], &["--name-status", sha]].concat())?;
         let mut entries = parse_name_status(&raw)?;
 
@@ -1176,7 +1245,13 @@ impl Repo {
 
     /// Number of files with staged changes.
     pub fn staged_count(&self) -> Result<usize> {
-        let out = self.git(&["diff", "--cached", "--name-only", "-z"])?;
+        let out = self.git(
+            &[
+                &["diff", "--cached", "--name-only", "-z"][..],
+                &NO_DRIVERS[..],
+            ]
+            .concat(),
+        )?;
         Ok(out.split(|b| *b == 0).filter(|s| !s.is_empty()).count())
     }
 
@@ -1287,8 +1362,23 @@ fn parse_porcelain_v2(raw: &[u8]) -> Result<Vec<FileEntry>> {
 /// everything from field index `path_field` on (paths may contain spaces).
 /// The two `diff --numstat` calls of a worktree status: unstaged, staged.
 const NUMSTATS: [&[&str]; 2] = [
-    &["diff", "--numstat", "-z", "-M"],
-    &["diff", "--numstat", "-z", "-M", "--cached"],
+    &[
+        "diff",
+        "--numstat",
+        "-z",
+        "-M",
+        "--no-textconv",
+        "--no-ext-diff",
+    ],
+    &[
+        "diff",
+        "--numstat",
+        "-z",
+        "-M",
+        "--cached",
+        "--no-textconv",
+        "--no-ext-diff",
+    ],
 ];
 
 /// The outputs of [`Repo::start_numstats`]'s calls; a call that failed is
@@ -1390,7 +1480,9 @@ fn is_folder(path: &Path) -> bool {
 
 /// The untracked (`? `) records of a porcelain status.
 fn untracked_count(raw: &[u8]) -> usize {
-    raw.split(|b| *b == 0).filter(|r| r.starts_with(b"? ")).count()
+    raw.split(|b| *b == 0)
+        .filter(|r| r.starts_with(b"? "))
+        .count()
 }
 
 /// The paths of a `ls-files -z` answer.
@@ -1405,6 +1497,11 @@ fn rev_of(parts: &[&[u8]]) -> String {
 
 /// At most this many ignored folders go in a reply.
 const IGNORED_DIRS_MAX: usize = 200;
+
+/// For every call that can print a diff or its counts: the repo's config (and
+/// a `.gitattributes` choosing from it) can name a program for a file type;
+/// we read bytes, never what such a program makes of them.
+const NO_DRIVERS: [&str; 2] = ["--no-textconv", "--no-ext-diff"];
 
 fn cap(mut dirs: Vec<PathBuf>) -> Vec<PathBuf> {
     dirs.truncate(IGNORED_DIRS_MAX);
