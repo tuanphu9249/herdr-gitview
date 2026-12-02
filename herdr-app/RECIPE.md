@@ -67,7 +67,11 @@ of it out and brings back the stock Changes panel.
   branches `dim`); the last row loads the next 500. **File history** (`H` on a
   file; this fork): the same rows without the graph, with "added", "deleted" or
   "renamed from …" under the row, 200 at a time. **Notes** (`n`): each note's
-  `file:lines` and first line.
+  `file:lines` and first line; a note on a committed change (this fork) adds
+  the short sha, or `vs <base>` for the Committed files, in `dim`. Enter or a
+  double click on a note of a commit opens that commit's files with the note's
+  file at its lines (`esc` comes back to the notes); on a note of the Committed
+  files it shows that file there, while the base and HEAD are the same.
 - **The diff pane**, full height at the tab's right edge, just left of the
   panel: a header (status, path, `+a −d`, a scope tag: `staged`,
   `uncommitted`, `vs <base>` or `commit <sha>`, ×) and the diff in the
@@ -136,7 +140,9 @@ of it out and brings back the stock Changes panel.
   or alt are left to the app.
 - **Diff pane keys**: `j`/`k`, page keys, `g`/`G`, the wheel and clicks move
   the cursor; `v` or a drag selects; `a` writes a note on the selection
-  (staged or unstaged diffs only; in Blame and a Markdown Preview too, below); `s`/`u`/`x` act on the shown file; `J`/`K`
+  (on staged and unstaged diffs, on a commit's diff and on the Committed
+  files, this fork; not in the Branch view. In Blame and a Markdown Preview
+  too, on the working tree's text only, below); `s`/`u`/`x` act on the shown file; `J`/`K`
   the next or previous file (the list follows); `m` Diff or Preview; `|`
   inline or side by side; `w` hides or shows whitespace changes; `enter` the
   editor at the cursor's line; `esc` clears the selection. `m` goes through
@@ -280,7 +286,12 @@ of it out and brings back the stock Changes panel.
   `gitview.diffSide` (side by side), `gitview.diffWs` (whitespace hidden) and
   `gitview.blame` (the pane shows Blame). `gitview.notes` (this fork) may hold
   `quote` on a note (the words selected in a Markdown preview; sent at the
-  head of the note's text). `gitview.reviews` (this fork): a
+  head of the note's text). A note on a committed change has `commit` (the
+  sha) or `range` ({label, mb, head}: the base, its merge-base and the HEAD of
+  the list), and `side` ("old" for removed lines); the staged and unstaged
+  notes have none of them. A note shows only on the diff it was written on.
+  Sent to an agent, a committed note has "in commit <sha>:" or "in the
+  committed changes against <base> (<sha>..<sha>):" at the head of its text. `gitview.reviews` (this fork): a
   review tab's record (`reviewstore.js`: the item, its phase, the comments, where
   each was written, `rev` and `savedRev`).
 - **The binary** `mods/gitview/bin/herdr-gitview`, paths in
@@ -381,7 +392,11 @@ of it out and brings back the stock Changes panel.
 - A markdown file opens in Preview; a changed image shows before and after.
 - Notes work in Blame (lines) and in a Markdown Preview (selected words),
   in plain gitview and in a review (this fork); a note written in one mode
-  shows in the others at its lines.
+  shows in the others at its lines. Plain gitview takes them there on the
+  working tree's text only: on a committed version they go in the diff.
+- Outside a review a note can be written on a commit's diff and on the
+  Committed files (this fork). It keeps the commit or the range, shows again
+  on that commit and file only, and names the commit when it is sent.
 - A diff review of `local-review` opens in a "Review" tab of gitview (this
   fork): the comparison of the item, the bar with Submit and Dismiss, notes
   on any diff saved as comments, outdated ones listed apart; a held, closed or

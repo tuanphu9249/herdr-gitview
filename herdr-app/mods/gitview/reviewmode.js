@@ -156,6 +156,23 @@ export function withQuote(text, quote) {
   return words ? `on “${words}”: ${text}` : text;
 }
 
+// A note on a committed change names where it was written at the head of its
+// text, so the agent knows that the lines are of a commit (or a range of
+// commits) and not of the working tree: the engine's message has the file and
+// the lines only (a plain note has no more fields there). `note`: {commit},
+// {range: {label, mb, head}} or neither; `side` "old": the removed lines'
+// numbers. One line; the base's label is cleaned and cut.
+export function withWhere(text, note) {
+  const old = note.side === "old" ? ", removed lines" : "";
+  const short = (sha) => cleanText(String(sha ?? ""), 80).slice(0, 7);
+  if (note.commit) return `in commit ${short(note.commit)}${old}: ${text}`;
+  if (note.range) {
+    const label = cleanText(String(note.range.label ?? ""), 60);
+    return `in the committed changes${label ? ` against ${label}` : ""} (${short(note.range.mb)}..${short(note.range.head)})${old}: ${text}`;
+  }
+  return text;
+}
+
 // The anchor of the engine rows a person selected (folds ignored): removed
 // rows only → side "old" with old line numbers; anything else → side "new"
 // with new line numbers. `code`: the rows with their signs, 20 rows and 2,000

@@ -92,6 +92,48 @@ export function parentDirs(row) {
 // HEAD). No stage, unstage or discard in them, and no notes.
 export const baseSection = (section) => section === "branch" || section === "committed";
 
+// ---- notes (this fork) --------------------------------------------------------
+//
+// A note is about the working tree's staged or unstaged side, or about a
+// committed change: a commit (`commit`: its sha) or the Committed section's
+// range (`range`: {label, mb, head}, the base, its merge-base and the HEAD the
+// list was built from). The Branch view (base → working tree) takes none.
+
+const SHA = /^[0-9a-f]{7,64}$/i;
+export const isSha = (s) => typeof s === "string" && SHA.test(s);
+
+// Where a note written on view `v` is written: {cached}, {commit} or {range},
+// null when the view takes no note. A sha is checked here, before it can come
+// into an argument (jumping to the note asks the engine for the commit).
+export function noteScope(v) {
+  if (!v || v.section === "branch") return null;
+  if (v.commit) return isSha(v.commit) ? { cached: false, commit: v.commit } : null;
+  if (v.section === "committed") {
+    const mb = v.base?.merge_base;
+    return isSha(mb) && isSha(v.head) ? { cached: false, range: { label: String(v.base.label ?? ""), mb, head: v.head } } : null;
+  }
+  return { cached: Boolean(v.cached) };
+}
+
+// Whether `note` was written on what `v` shows: the same commit, the same
+// range, or the same side of the working tree. A committed note is not on the
+// working tree's diff of its file, nor the reverse.
+export function noteIsOn(note, v) {
+  const scope = noteScope(v);
+  if (!scope) return false;
+  if (scope.commit) return note.commit === scope.commit;
+  if (scope.range) return note.range?.mb === scope.range.mb && note.range?.head === scope.range.head;
+  return !note.commit && !note.range && Boolean(note.cached) === scope.cached;
+}
+
+// What the notes list says of a committed note, after its lines: the short
+// sha, or the range's base. Empty for a note on the working tree.
+export function noteTag(note) {
+  if (note.commit) return note.commit.slice(0, 7);
+  if (note.range) return `vs ${String(note.range.label).slice(0, 40)}`;
+  return "";
+}
+
 // The pane header's scope tag.
 function scopeLabel(entry, where) {
   if (where.commit) return `commit ${where.short}`;

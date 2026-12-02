@@ -101,15 +101,21 @@ test("while the review loads, a note can't be written (its comments are not here
   assert.match(p.flashed[0], /still loading/);
 });
 
-test("outside a review, notes work as before", () => {
+test("outside a review, a commit's diff takes a plain note; the Branch view takes none", () => {
   reset({ props: { tab: "t1" }, spaces: [{ id: "s", tabs: [{ id: "t1" }] }] });
   const p = new GitDiff();
   p.init({}, cx);
   p.view = { ...VIEW, commit: "c".repeat(40) };
   p.diff = { rows: [addRow(1)] };
-  p.flash = { set: (m) => (p.said = m) };
+  p.flash = { set: (m) => (p.said = m), clear() {} };
   p.annotate();
-  assert.match(p.said, /staged\/unstaged/); // a commit's diff takes no plain note
+  assert.equal(p.said, undefined);
+  assert.equal(p.pendingNote.commit, "c".repeat(40)); // a note of the repo, on that commit (committednotes.test.mjs)
+  p.pendingNote = null;
+  p.view = { ...VIEW, section: "branch", base: { label: "main", merge_base: "a".repeat(40) } };
+  p.annotate();
+  assert.match(p.said, /Branch view/);
+  assert.equal(p.pendingNote, null);
 });
 
 test("a diff that is loaded moves its notes and marks the lost ones; the rows are the diff's own", () => {

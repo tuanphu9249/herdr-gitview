@@ -4,6 +4,7 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { iconButton, noteLines, pathLabel } from "./chrome.js";
+import { noteIsOn, noteTag } from "./model.js";
 import { removeNotes } from "./shared.js";
 
 export const NOTE_ROW = 44;
@@ -115,11 +116,23 @@ export function reviewItem(item, ctx) {
 // The section a note was written in (notes from before `section`: by side).
 const noteSection = (note) => note.section ?? (note.cached ? "staged" : "changes");
 
-// The note's file in the diff pane, its cursor on the note: the side it was
-// written on, else (staged or unstaged since) wherever the file is now.
+// The note's file in the diff pane, its cursor on the note: the commit or
+// range it was written on, or the side it was written on, else (staged or
+// unstaged since) wherever the file is now.
 export function jumpToNote(v, note, cx) {
   if (!note || !v.work) return;
   if (note.kind) return v.jumpToReviewNote(note, cx);
+  const line = note.end || note.start || null;
+  // A note on a commit: that commit's files, the file at the lines.
+  if (note.commit) return v.jumpToCommitNote(note, cx);
+  // A note on the Committed section: its file there, if the list is still of
+  // that base and HEAD (else the lines may not be where the note says).
+  if (note.range) {
+    const row = v.work.findFile(note.file, "committed");
+    if (!row) return v.flash.set(`${note.file} is not in the committed files of this view (the Since view shows them)`);
+    if (!noteIsOn(note, v.work.viewFor(row))) return v.flash.set("this note was written on other commits: the base or HEAD has moved since");
+    return v.setMode("files", cx, { row, line });
+  }
   const row = v.work.findFile(note.file, noteSection(note)) ?? v.work.findFile(note.file);
   if (!row) return v.flash.set(`${note.file} has no changes now`);
   v.setMode("files", cx, { row, line: note.end || note.start || null });
@@ -150,7 +163,13 @@ export function noteRow(n, i, ctx) {
         .flex_1()
         .min_w(0)
         .gap(2)
-        .child(h_flex().min_w(0).child(pathLabel(t, n.file, { size: 12, grow: false })).child(div().flex_none().text_size(12).text_color(t.accent).child(`:${noteLines(n)}`)))
+        .child(
+          h_flex().min_w(0)
+            .child(pathLabel(t, n.file, { size: 12, grow: false }))
+            .child(div().flex_none().text_size(12).text_color(t.accent).child(`:${noteLines(n)}`))
+            // A note on a committed change: its commit (or base), so it is not taken for a working-tree one.
+            .when(Boolean(noteTag(n)), (e) => e.child(div().flex_none().ml(6).text_size(11).text_color(t.dim).child(noteTag(n)))),
+        )
         .child(div().min_w(0).truncate().text_size(11.5).text_color(t.muted).child(n.text.split("\n")[0])),
     )
     .when(tools, (e) => e.child(iconButton(t, `note-del-${n.id}`, "x", "Delete note (d)", (cx) => ctx.onDelete(n, cx))));

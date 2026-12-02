@@ -165,8 +165,9 @@ export function logEnter(v, cx) {
 
 // A commit's files, as a file list of their own; the first one's diff shows.
 // `from`: the view `esc` goes back to (the history, a file's history, the
-// changed files: where the commit was picked).
-export function openCommit(v, c, cx, from = "log") {
+// changed files, the notes: where the commit was picked). `at`: {path, line}:
+// that file shows, at that line (a note's), not the first one.
+export function openCommit(v, c, cx, from = "log", at = null) {
   const where = v.work?.where;
   if (!c || !where) return;
   v.loads.run(cx, "commit-files", async (cx) => {
@@ -175,7 +176,7 @@ export function openCommit(v, c, cx, from = "log") {
       { ...where, base: null, commit: c.sha, short: c.short, subject: c.subject });
     list.rebuild(treeMode());
     v.commitFrom = from;
-    v.setMode("commit", cx, { list });
+    v.setMode("commit", cx, { list, ...at });
   });
 }
 

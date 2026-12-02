@@ -19,7 +19,7 @@ import { v_flex, InputState, ScrollHandle, TextareaState } from "gpui-base";
 import { checking, exec, focused, home, notify, panes, props, settings, shared, spaces, theme, writeTextFile } from "herdr";
 import { Tracer, event, run } from "./telemetry.js";
 import { endTerminal, gv, labelled, message, onArgs } from "./engine.js";
-import { diffArgs, isDark, isFolderFile, sameFile, sameShown } from "./model.js";
+import { diffArgs, isDark, isFolderFile, isSha, sameFile, sameShown } from "./model.js";
 import { allowed, confirmAsk, confirmDiscard, engineSection, sendNotes, takeConfirmed, takeDiscard } from "./actions.js";
 import { answer, askIn, basePick, cursorIn, handoffIn, hideViewed, setBasePick, setHideViewed, setIgnoredDirs, setViewedMarks, handoffs, liveView, notesKey, notesOf, setHandoff, setTreeMode, setView, treeMode, viewedMarks, viewedSeq, viewIn } from "./shared.js";
 import { diffPane, panelDiffPanes, panelState, herdrNvimPanes } from "./layout.js";
@@ -750,6 +750,10 @@ export default class GitList extends View {
     if (!branch || (!this.chosen && !hasBase(branch))) {
       this.viewId = FALLBACK_VIEW;
       this.autoViews.set(`${ctx.on ?? ""}:${ctx.cwd}`, { view: FALLBACK_VIEW, at: Date.now() });
+      // The place is the same repo, now in the fallback view: its key follows,
+      // or notice() takes the view for a new place and loads its status again
+      // while this load is on its way to the same one.
+      if (ctx === this.ctx) ctx.key = this.context().key;
       return null;
     }
     const range = rangeOf(branch);
@@ -1625,6 +1629,21 @@ export default class GitList extends View {
     cx.spawn(async (cx) => {
       await cx.sleep(900);
       for (const [command, args] of closeSteps({ tab, back, spaces: spaces() })) run(command, args);
+    });
+  }
+
+  // A note on a commit (notesview.js jumpToNote): the commit's files, as
+  // History opens them, with the note's file shown at its lines. `esc` goes
+  // back to the notes.
+  jumpToCommitNote(note, cx) {
+    const where = this.work?.where;
+    if (!where || !isSha(note.commit)) return this.flash.set("this note's commit is not a valid id");
+    const line = note.end || note.start || null;
+    this.loads.run(cx, "note-commit", async (cx) => {
+      const r = await gv(["log", "--repo", where.root, "--root", "--limit", "1", "--rev", note.commit, ...onArgs(where.on)]).catch(() => null);
+      const c = r?.commits?.[0];
+      if (!c || !String(c.sha).toLowerCase().startsWith(note.commit.toLowerCase())) return this.flash.set(`commit ${note.commit.slice(0, 7)} is not in this repo any more`);
+      openCommit(this, c, cx, "notes", { path: note.file, line });
     });
   }
 

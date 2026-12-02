@@ -6,6 +6,7 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Textarea } from "gpui-base";
 import { iconButton, noteLines } from "./chrome.js";
+import { noteTag } from "./model.js";
 import { oldColumn } from "./sidebyside.js";
 
 export const ROW = 18;
@@ -13,11 +14,11 @@ const NOTE_LINE = 16;
 export const COMPOSER = 104;
 
 // Diff rows, note cards and the composer in display order. A card follows
-// the last row of its range (new-side numbers), a whole-file note goes
-// first; the composer follows the selection's last row; a cut diff ends
-// with {cut: rows}.
+// the last row of its range (new-side numbers; a committed note on removed
+// lines, `side` "old": the old side's), a whole-file note goes first; the
+// composer follows the selection's last row; a cut diff ends with {cut: rows}.
 // `pairs`: the side-by-side rows (sidebyside.js pairRows) instead of the
-// engine's: a card follows the display row whose new side has its line, and
+// engine's: a card follows the display row whose side has its line, and
 // the composer the one the selection ends on.
 export function displayRows(diff, notes, composerAfter, pairs = null) {
   const out = [];
@@ -30,7 +31,9 @@ export function displayRows(diff, notes, composerAfter, pairs = null) {
   for (const item of items) {
     out.push(item);
     const here = (item.pair ? item.pair.right : item.row)?.n ?? null;
-    if (here !== null) for (const n of pending.filter((n) => n.end === here)) out.push({ note: n });
+    const gone = item.pair ? item.pair.left : item.row;
+    const removed = gone?.k === "del" ? gone.o ?? null : null;
+    for (const n of pending) if (n.side === "old" ? n.end === removed : here !== null && n.end === here) out.push({ note: n });
     const rows = item.pair ? [item.li, item.ri] : [item.index];
     for (const n of placed.filter((n) => rows.includes(n.at))) out.push({ note: n });
     if (item.index === composerAfter) out.push({ composer: true });
@@ -254,7 +257,7 @@ function composer(ctx) {
         .py(6)
         .gap(4)
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .child(div().text_size(11).text_color(t.accent).truncate().child(`new note · ${noteLines(ctx.pending, true)}${ctx.pending.quote ? ` · “${ctx.pending.quote.replace(/\s+/g, " ").slice(0, 60)}”` : ""} · enter saves · esc cancels`))
+        .child(div().text_size(11).text_color(t.accent).truncate().child(`new note · ${noteLines(ctx.pending, true)}${noteTag(ctx.pending) ? ` · ${noteTag(ctx.pending)}` : ""}${ctx.pending.quote ? ` · “${ctx.pending.quote.replace(/\s+/g, " ").slice(0, 60)}”` : ""} · enter saves · esc cancels`))
         .child(Textarea.new(ctx.composer).h(52).text_size(12).text_color(t.foreground)),
     );
 }
@@ -279,4 +282,11 @@ export function noteRangeOf(diff, indexes) {
   const real = nums.filter((n) => n > 0);
   if (!real.length) return null;
   return { start: Math.min(...real), end: Math.max(...real), snippet };
+}
+
+// The side the numbers of the rows at these indexes are of (a committed note
+// keeps it): "old" when every numbered row is a removed one, else "new".
+export function noteSideOf(diff, indexes) {
+  const rows = indexes.map((i) => diff.rows[i]).filter((r) => r && r.k !== "fold" && (r.n ?? r.o ?? 0) > 0);
+  return rows.length && rows.every((r) => r.k === "del") ? "old" : "new";
 }

@@ -22,7 +22,7 @@ import { v_flex, TextareaState } from "gpui-base";
 import { exec, focused, props, setShared, settings, shared, spaces, theme, window } from "herdr";
 import { Tracer, run } from "./telemetry.js";
 import { gv, message } from "./engine.js";
-import { baseSection, diffArgs, isDark, isFolderFile, sameFile, sameShown } from "./model.js";
+import { diffArgs, isDark, isFolderFile, noteIsOn, noteScope, sameFile, sameShown } from "./model.js";
 import { allowed, confirmDiscard, sendNotes, takeDiscard } from "./actions.js";
 import { addNote, answerIn, ask, blameOn, cursorIn, diffSide, diffWs, liveView, notesKey, notesOf, previewOff, removeNotes, setBlameOn, setCursor, setDiffSide, setDiffWs, setPreviewOff, viewIn } from "./shared.js";
 import { diffPane } from "./layout.js";
@@ -86,11 +86,6 @@ const KEYS = [
   { caps: ["?"], label: "all keys", on: { "?": (v) => toggleKeys("gitview: the diff pane", [{ title: "Diff pane", table: KEYS }], v) } },
 ];
 const NOTE_KEYS = [{ caps: ["enter"], label: "save the note", rank: 1, on: {} }, { caps: ["escape"], label: "cancel", rank: 2, on: {} }];
-
-// Notes are written on staged or unstaged changes, as the TUI's: the side
-// (cached or not) of a view that takes them, null for a commit's or a
-// base's diff (the Branch and Committed views).
-const noteSide = (v) => (!v || v.commit || baseSection(v.section) ? null : Boolean(v.cached));
 
 // A pane with no file says so only after this long (ms).
 const EMPTY_AFTER_MS = 300;
@@ -962,20 +957,24 @@ export default class GitDiff extends View {
     else this.anchor = this.anchor === null ? this.cursor : null;
   }
 
-  // `a`, in Diff, Blame and a Markdown Preview. In Diff, as the TUI: notes are
-  // about staged or unstaged changes, the lines as they are now; not a
-  // commit's or the branch's.
+  // `a`, in Diff, Blame and a Markdown Preview. In Diff a note is about the
+  // staged or unstaged side, a commit, or the Committed section (model.js
+  // noteScope); not the Branch view's.
   annotate() {
     const v = this.view;
     if (!v) return;
     if (this.inBlame()) return this.annotateBlame();
     if (this.inPreview()) return this.annotatePreview();
     if (reviewOn(this.tab())) return this.annotateReview(v);
-    if (v.commit || baseSection(v.section)) return this.flash.set("notes work on staged/unstaged changes only");
+    const scope = noteScope(v);
+    if (!scope) return this.flash.set("no notes in the Branch view: they go on a commit, the Committed files, or staged and unstaged changes");
     const [a, b] = this.selection() ?? [this.cursor, this.cursor];
-    const range = this.sbs() ? diffs.noteRangeOf(this.diff, rowsOf(this.pairs(), a, b)) : diffs.noteRange(this.diff, a, b);
+    const at = this.sbs() ? rowsOf(this.pairs(), a, b) : Array.from({ length: b - a + 1 }, (_, k) => a + k);
+    const range = diffs.noteRangeOf(this.diff, at);
     if (!range) return this.flash.set("select some code to note (v or drag)");
-    this.pendingNote = { file: v.path, section: v.section, cached: noteSide(v), ...range, after: b };
+    // A committed note says which side its numbers are of (removed lines: the old one).
+    const side = scope.commit || scope.range ? { side: diffs.noteSideOf(this.diff, at) } : {};
+    this.pendingNote = { file: v.path, section: v.section, ...scope, ...side, ...range, after: b };
     this.composer.set_value("");
     this.composer.focus();
     this.pendingReveal = { row: b, margin: diffs.COMPOSER + 8, after: true };
@@ -1097,7 +1096,10 @@ export default class GitDiff extends View {
         const r = addComment(this.tab(), { body: withQuote(text, p.quote), anchor: p.anchor }, p.scope);
         if (!r.ok) this.flash.set(r.why);
       }
-    } else if (p && text) addNote(this.notesKey(), { file: p.file, section: p.section, cached: p.cached, start: p.start, end: p.end, snippet: p.snippet, text, ...(p.quote ? { quote: p.quote } : {}) });
+    } else if (p && text) {
+      const where = { ...(p.commit ? { commit: p.commit } : {}), ...(p.range ? { range: p.range } : {}), ...(p.side ? { side: p.side } : {}) };
+      addNote(this.notesKey(), { file: p.file, section: p.section, cached: p.cached, ...where, start: p.start, end: p.end, snippet: p.snippet, text, ...(p.quote ? { quote: p.quote } : {}) });
+    }
     if (p && text) this.pvSel = null;
     this.pendingNote = null;
     this.anchor = null;
@@ -1285,14 +1287,13 @@ export default class GitDiff extends View {
     // The body shows the shown file, or (just switched) the one before.
     const b = this.bodyNow();
     const of = b.old ? (b.kind === "preview" ? this.preview?.view : this.diffView) : this.view;
-    // A note's card shows on the side it was written on (notes from before
-    // `cached` are the unstaged side's).
-    const side = noteSide(of);
     // In a review: the review's comments, found again in this diff by their code.
     const tab = this.tab();
     const rec = reviewOn(tab) ? reviewIn(tab) : null;
     const notes = rec ? this.placedNotes(rec, of)
-      : key && of && side !== null ? notesOf(key).filter((n) => n.file === of.path && Boolean(n.cached) === side) : [];
+      // A note's card shows on what it was written on: the staged or unstaged side (notes
+      // from before `cached` are the unstaged side's), the commit, or the range (model.js noteIsOn).
+      : key && of ? notesOf(key).filter((n) => n.file === of.path && noteIsOn(n, of)) : [];
     // The display rows and their heights only when what they're made of
     // changed (a render comes on every wheel tick and any shared write).
     const pairs = this.sbs() ? this.pairs() : null;

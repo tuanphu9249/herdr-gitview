@@ -49,12 +49,13 @@ export function blameNote(file, rows, a, b) {
 
 // Why Blame takes no note now (one line), or null. `rev`: the blamed
 // version's commit (null: the working tree's file); `before`: "blame before
-// this change" was asked. A review takes a note on any version; plain
-// gitview's notes are about the working tree's text, as Diff's.
+// this change" was asked. A review takes a note on any version; in plain
+// gitview Blame takes notes on the working tree's text only (a note on a
+// committed change is written in the diff of that commit).
 export function blameWhy({ review, ready = true, rev = null, before = false }) {
   if (review) return ready ? null : "the review is still loading: write the note in a moment";
-  if (before) return "no notes here: this blame is of an earlier version, and notes go on the working tree's text";
-  if (rev) return "no notes here: this blame is of a committed version, and notes go on the working tree's text";
+  if (before) return "no notes here: this blame is of an earlier version; Blame takes notes on the working tree's text only";
+  if (rev) return "no notes here: this blame is of a committed version; Blame takes notes on the working tree's text only (m switches to the diff, which takes notes on a commit)";
   return null;
 }
 
@@ -91,7 +92,7 @@ export function blameNotes({ file, rows, plain = [], comments = null, worktree =
   if (!worktree) return [];
   const out = [];
   for (const n of plain) {
-    if (n.file !== file || n.cached) continue;
+    if (n.file !== file || n.cached || n.commit || n.range) continue;
     if (n.end > rows.length) continue; // its lines are gone (the file got shorter)
     out.push({ id: n.id, text: n.text, start: n.start, end: n.end, side: "new", outdated: false, at: n.end === 0 ? -1 : n.end - 1, review: false, quote: n.quote ?? "" });
   }
@@ -191,7 +192,7 @@ export function previewWhy({ review, ready = true, kind, deleted = false, side =
   if (kind !== "markdown") return "notes on a preview work for Markdown only (m switches to the diff)";
   if (deleted) return "this file is deleted: its preview takes no notes";
   if (review) return ready ? null : "the review is still loading: write the note in a moment";
-  if (side !== "worktree") return "no notes here: this preview is of a staged or committed version, and notes go on the working tree's text";
+  if (side !== "worktree") return "no notes here: this preview is of a staged or committed version; Preview takes notes on the working tree's text only (m switches to the diff)";
   return null;
 }
 
@@ -226,7 +227,7 @@ export function previewNotes({ file, text, plain = [], comments = null, worktree
     }
   } else if (worktree) {
     for (const n of plain) {
-      if (n.file !== file || n.cached || n.end > count) continue;
+      if (n.file !== file || n.cached || n.commit || n.range || n.end > count) continue;
       const [from, to] = n.end === 0 ? [null, null] : span(n);
       out.push({ id: n.id, text: n.text, start: n.start, end: n.end, from, to, quote: n.quote ?? "", review: false });
     }

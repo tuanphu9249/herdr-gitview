@@ -134,8 +134,9 @@ export const MODES = {
   commit: {
     title: "A commit's files",
     list: (v) => v.commitFiles,
-    // `list`: the commit's files; the first one shows.
-    enter: (v, cx, { list } = {}) => {
+    // `list`: the commit's files; the first one shows, or `path` (a note's
+    // file) at `line`, with its pane opened.
+    enter: (v, cx, { list, path, line } = {}) => {
       // Back from the file's history: the list as it was, its file shown again.
       if (!list) {
         const row = v.commitFiles?.shownFile();
@@ -144,8 +145,9 @@ export const MODES = {
       }
       v.commitFiles = list;
       v.scroll.top = 0;
-      const first = list.shownFile();
-      if (first) v.select(first, cx, { open: false });
+      const noted = path ? list.findFile(path) : null;
+      const first = noted ?? list.shownFile();
+      if (first) v.select(first, cx, { open: Boolean(noted), line: noted ? line : null });
     },
     header: (v, t) => {
       const c = v.commitFiles;
