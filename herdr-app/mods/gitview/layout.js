@@ -66,6 +66,10 @@ export function onScreen(tab) {
 // this one). A mod pane (gitview's own diff pane) has no folder, herdr-nvim's
 // nvim runs in its daemon's folder (not the file's repo), and a dialog over
 // the tab focuses nothing: `keep` (the place before, in the same tab) stays.
+// The place each space showed last, from a terminal's folder (location()).
+// A few short texts per space, for the app's life.
+const lastPlace = new Map();
+
 export function location(keep) {
   const f = focused();
   const space = spaces().find((s) => s.active);
@@ -75,14 +79,27 @@ export function location(keep) {
   // it): the place stays.
   const nvim = pane?.terminal && herdrNvimPanes(f.tab).some((p) => p.pane === pane.pane);
   if (keep && keep.tab === f?.tab && ((pane && !pane.terminal) || nvim || (!f?.pane && !f?.terminal))) return keep;
-  // Another tab whose pane is a mod (a document review, a viewer): no folder of
-  // its own, so the panel keeps the repo it had instead of showing the space's
-  // folder for a moment. The tab is the new one.
-  if (keep && pane && !pane.terminal && f?.tab) return { ...keep, tab: f.tab, space: space?.id ?? keep.space };
-  return {
-    cwd: pane?.cwd || f?.cwd || space?.folder || null,
-    on,
+  // Another tab of the same space whose pane is a mod (a document review, a
+  // viewer): no folder of its own, so the panel keeps the repo it had instead
+  // of showing the space's folder for a moment. The tab is the new one. Not
+  // in another space: that space has its own folder, and the old repo isn't
+  // its.
+  if (keep && pane && !pane.terminal && f?.tab && (!space || space.id === keep.space)) return { ...keep, tab: f.tab, space: space?.id ?? keep.space };
+  // A mod pane in a space the panel comes to (a review beside a session, a
+  // viewer): no folder of its own, and the space's folder is only where the
+  // space was made, often not the repo its sessions work in. So: the folder
+  // of a terminal in the same tab, else the place this space showed last,
+  // else the space's folder.
+  const modPane = Boolean(pane && !pane.terminal);
+  const beside = modPane ? panes().find((p) => p.tab === f.tab && p.terminal && p.cwd)?.cwd : null;
+  const last = modPane && space ? lastPlace.get(space.id) : null;
+  const place = {
+    cwd: pane?.cwd || f?.cwd || beside || last?.cwd || space?.folder || null,
+    on: !beside && last ? last.on : on,
     space: space?.id ?? null,
     tab: f?.tab ?? null,
   };
+  // What a terminal says is remembered for its space; a guess is not.
+  if (space && place.cwd && !modPane) lastPlace.set(space.id, { cwd: place.cwd, on: place.on });
+  return place;
 }
