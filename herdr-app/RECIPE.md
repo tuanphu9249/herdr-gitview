@@ -145,7 +145,36 @@ of it out and brings back the stock Changes panel.
   too, on the working tree's text only, below); `s`/`u`/`x` act on the shown file; `J`/`K`
   the next or previous file (the list follows); `m` Diff or Preview; `|`
   inline or side by side; `w` hides or shows whitespace changes; `enter` the
-  editor at the cursor's line; `esc` clears the selection. `m` goes through
+  editor at the cursor's line; `esc` clears a kept search, then the selection.
+  This fork adds, for the diff only (Preview and Blame say "that works in
+  Diff"): `z` wraps long lines or cuts them at the edge (on by default;
+  `wrap.js`); `/` opens a search field under the header and marks the matches
+  as the person types, with "3 of 17" in the bar (`search.js`, `searchbar.js`);
+  `enter` in the field keeps the search and gives the keys back, `n` and `N`
+  go to the next and the previous match (round the ends, with a line in the
+  footer), `esc` clears it; side by side `<` and `>` move the border of the two
+  columns by 5 % and `=` makes them equal (`split.js`; a drag of the border
+  does the same, a double click makes them equal). `<` and `>` arrive as shift
+  with `,` and `.` (`split.js` splitKey). How the wrap and the search work:
+  - A line is a count of cells. The pane has no text measuring call, so one
+    cell is 12 px × 0.6 × 1.02 (JetBrains Mono, Geist Mono and Maple Mono are
+    all 0.6 em wide; 2 % is in reserve). A column has its width minus 10 px, in
+    cells. A wide character is two cells, a combining mark none, a tab four.
+    The scroller gets each row's real height from this count (`rowSize` with
+    the plan `{inline}` or `{left, right}`), so `j`/`k` still move by row and
+    a page (`pageRows`) is the rows that fit. The gutter shows on the first
+    line; the other lines start with a blank as wide as it. A row stops at 20
+    lines and ends with `… (N more characters)`. A column with less than 4
+    cells of room is not wrapped. In side by side the taller column sets the
+    height of the row.
+  - The search is plain text with smart case (all lower case: any case; an
+    upper-case letter: exact), on the row's content, not the number or the sign.
+    It runs when the query or the diff changes (a reload, an unfold), never in a
+    draw. It keeps 5000 matches (the count then says "N+"). Folded lines are not
+    searched; the count says "not in folded lines". Side by side a match in
+    either column counts and its column is marked.
+  - Blame draws its own rows (`blameview.js`) with one line each: it does not
+    wrap. A Markdown Preview is not the diff's rows: it does not use this.
   Diff, Preview (when the file has one) and Blame. In Blame `j`/`k`, page keys,
   `g`/`G`, the wheel and clicks move the cursor line; `enter` (or a double click)
   asks the list to open that line's commit (`gitview.ask` op `commit`, the list
@@ -283,7 +312,9 @@ of it out and brings back the stock Changes panel.
   `gitview.changed` (a repo changed). Per-tab keys drop tabs that are gone.
   Settings kept for the next copy: `gitview.viewed` (the marks, with
   `gitview.viewedSeq`: a copy reads the list when it moved), `gitview.hideViewed`,
-  `gitview.diffSide` (side by side), `gitview.diffWs` (whitespace hidden) and
+  `gitview.diffSide` (side by side), `gitview.diffWs` (whitespace hidden),
+  `gitview.diffWrap` (long lines wrap; on unless false), `gitview.diffSplit`
+  (the old column's share, 0.25 to 0.75; absent: half) and
   `gitview.blame` (the pane shows Blame). `gitview.notes` (this fork) may hold
   `quote` on a note (the words selected in a Markdown preview; sent at the
   head of the note's text). A note on a committed change has `commit` (the

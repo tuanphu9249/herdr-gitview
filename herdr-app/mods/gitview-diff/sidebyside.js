@@ -59,15 +59,33 @@ export const newSide = (items, index) => items.find((it) => it.index === index)?
 // A context row's spans for the old column: the engine numbers a context row
 // by its new line, so the gutter (the span coloured `@gutter`, five digits
 // and a space) is written again with the old number. Other rows keep theirs
-// (a removed row has its old number, an added row its new one).
+// (a removed row has its old number, an added row its new one). Made once
+// per row: the same array each time, so what is worked out from it (the
+// wrapped lines, wrap.js) is kept.
+const olds = new WeakMap();
 export function oldColumn(row) {
   if (row.k !== "ctx" || row.o === null || row.o === undefined) return row.s;
-  let done = false;
-  return row.s.map((span) => {
-    if (done || span[1] !== "@gutter") return span;
-    done = true;
-    return [`${String(row.o).padStart(span[0].length - 1)} `, span[1], span[2]];
-  });
+  let made = olds.get(row);
+  if (!made || made.src !== row.s) {
+    let done = false;
+    const spans = row.s.map((span) => {
+      if (done || span[1] !== "@gutter") return span;
+      done = true;
+      return [`${String(row.o).padStart(span[0].length - 1)} `, span[1], span[2]];
+    });
+    made = { src: row.s, spans };
+    olds.set(row, made);
+  }
+  return made.spans;
+}
+
+// Each engine row's display row (its `index`), for a search that finds engine
+// rows: a context row is on one display row, a removed and an added row beside
+// each other on the same one.
+export function placeMap(items) {
+  const at = new Map();
+  for (const it of items) for (const r of it.pair ? [it.li, it.ri] : [it.index]) if (r !== null && r !== undefined) at.set(r, it.index);
+  return at;
 }
 
 // The narrowest pane (px) that has two columns; narrower ones stay inline.

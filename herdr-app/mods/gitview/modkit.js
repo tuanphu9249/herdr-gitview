@@ -379,6 +379,8 @@ export function keyName(e) {
   if (m.platform || m.control || m.alt) return null;
   if (m.shift && e.key === "/") return "?";
   if (m.shift && e.key === "\\") return "|"; // (the key is the one printed on the cap: \ with shift)
+  if (m.shift && e.key === ",") return "<";
+  if (m.shift && e.key === ".") return ">";
   return m.shift && /^[a-z]$/.test(e.key) ? e.key.toUpperCase() : e.key;
 }
 

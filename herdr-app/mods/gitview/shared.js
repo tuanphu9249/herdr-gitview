@@ -57,6 +57,9 @@
 //   "gitview.hideViewed": the list hides the viewed files.
 // - "gitview.diffSide": the diff pane shows side by side; "gitview.diffWs": it
 //   hides whitespace changes (the engine's `--ignore-all-space`);
+//   "gitview.diffWrap": it wraps long lines (on unless this is false);
+//   "gitview.diffSplit": the old column's share of the width side by side
+//   (a number; absent: half);
 //   "gitview.blame": it shows Blame, not Diff or Preview, for the files it can.
 // - "gitview.reviews": {<tab>: record}: a review's state in a tab that
 //   `local-review` opened (this fork; reviewstore.js has the record). Such a
@@ -183,6 +186,17 @@ export const setHideViewed = (on) => setShared("gitview.hideViewed", Boolean(on)
 
 export const diffSide = () => Boolean(shared("gitview.diffSide"));
 export const setDiffSide = (on) => setShared("gitview.diffSide", Boolean(on));
+
+// Wrapping is on until the person turns it off.
+export const diffWrap = () => shared("gitview.diffWrap") !== false;
+export const setDiffWrap = (on) => setShared("gitview.diffWrap", Boolean(on));
+
+// The border of the two columns (split.js clamps it): null when none was set.
+export const diffSplit = () => {
+  const s = shared("gitview.diffSplit");
+  return typeof s === "number" && Number.isFinite(s) ? s : null;
+};
+export const setDiffSplit = (share) => setShared("gitview.diffSplit", share);
 
 export const diffWs = () => Boolean(shared("gitview.diffWs"));
 export const setDiffWs = (on) => setShared("gitview.diffWs", Boolean(on));

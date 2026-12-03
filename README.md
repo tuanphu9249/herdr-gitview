@@ -283,6 +283,10 @@ The footer shows the keys that work right now; `?` lists them all.
 | `enter` | blame | Open the line's commit in the list (this fork) |
 | `\|` | diff | Inline or side by side |
 | `w` | diff | Hide whitespace changes, or show them |
+| `z` | diff | Wrap long lines, or cut them at the edge (this fork; wrapped by default) |
+| `/` | diff | Search in the diff as you type; `enter` keeps it, `esc` clears it (this fork) |
+| `n` / `N` | diff, with a search | Next / previous match (this fork) |
+| `<` / `>` / `=` | diff, side by side | Move the border between the columns / half and half; the border can be dragged too (this fork) |
 | `?` | list, diff | All keys |
 
 ## Configuration

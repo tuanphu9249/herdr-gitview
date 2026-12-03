@@ -8,6 +8,8 @@ import { h_flex, v_flex, Textarea } from "gpui-base";
 import { iconButton, noteLines } from "./chrome.js";
 import { noteTag } from "./model.js";
 import { oldColumn } from "./sidebyside.js";
+import { markSpans } from "./search.js";
+import { lineCount, wrapRow } from "./wrap.js";
 
 export const ROW = 18;
 const NOTE_LINE = 16;
@@ -43,10 +45,20 @@ export function displayRows(diff, notes, composerAfter, pairs = null) {
   return out;
 }
 
-export function rowSize(item) {
+// An item's height (px). `plan`: the wrap's columns in cells (wrap.js): {inline}
+// or, side by side, {left, right}; null: every row is one line. A wrapped row
+// is as many lines as its taller side needs.
+export function rowSize(item, plan = null) {
   if (item.composer) return COMPOSER;
-  if (!item.note) return ROW;
+  if (!item.note) return plan && !item.cut ? ROW * rowLines(item, plan) : ROW;
   return 30 + NOTE_LINE * item.note.text.split("\n").length + 8;
+}
+
+const sideLines = (row, old, cols) => (row && row.k !== "fold" && row.s ? lineCount(old ? oldColumn(row) : row.s, cols) : 1);
+
+function rowLines(item, plan) {
+  if (item.pair) return Math.max(sideLines(item.pair.left, true, plan.left), sideLines(item.pair.right, false, plan.right));
+  return sideLines(item.row, false, plan.inline);
 }
 
 // The engine's tint roles (`@ins`, …) and marker colors, in the app's theme:
@@ -59,6 +71,9 @@ function color(c, t) {
     case "@del": return `${t.ansi1}26`;
     case "@ins_emph": return `${t.ansi2}5c`;
     case "@del_emph": return `${t.ansi1}5c`;
+    // Search matches: the accent, weaker than the selection; the current one stronger.
+    case "@find": return `${String(t.accent).slice(0, 7)}38`;
+    case "@find_cur": return `${String(t.accent).slice(0, 7)}70`;
     case "@gutter": return t.dim;
     case "@fold": return t.raised;
     case "@fold_fg": return t.muted;
@@ -121,7 +136,9 @@ function readable(fg, behind, t) {
 
 // ctx: {t, cursor, selection: [a, b] | null, focused, composer (TextareaState),
 // pending (the note being written), onDown(index, event, cx), onMove(index, cx),
-// onDeleteNote(note, cx)}
+// onDeleteNote(note, cx); this fork: wrap (the plan of rowSize, null: no wrap),
+// search ({byRow, cur}: the matches to mark, search.js), split ({left, right}:
+// the two columns' widths in px) and onSplitDown(event, cx)}
 export function renderRow(item, ctx) {
   const { t } = ctx;
   if (item.note) return noteCard(item.note, ctx);
@@ -131,11 +148,13 @@ export function renderRow(item, ctx) {
   const selected = ctx.selection && index >= ctx.selection[0] && index <= ctx.selection[1];
   const cursor = index === ctx.cursor ? cursorTint(t, ctx.focused) : null;
   if (item.pair) return pairRow(item, { ...ctx, selected, cursor });
+  // (A fold is one line, as rowSize says.)
+  const lines = row.k === "fold" ? [row.s] : wrapRow(marked(row.s, index, ctx), ctx.wrap?.inline ?? 0);
   return h_flex()
     .id(`d${index}`)
     .relative()
     .w_full()
-    .h(ROW)
+    .h(ROW * lines.length)
     .flex_none()
     .overflow_hidden()
     .when(row.k === "fold", (e) => e.cursor_pointer())
@@ -150,7 +169,21 @@ export function renderRow(item, ctx) {
         .child(div().absolute().top_0().bottom_0().left_0().w(2).bg(ctx.focused ? t.accent : t.dim)))
     .on_mouse_down("left", (e, cx) => ctx.onDown(index, e, cx))
     .on_mouse_move((_e, cx) => ctx.onMove(index, cx))
-    .children(spans(row.s, row.bg, { t, selected, cursor }));
+    .children(lineEls(lines, row.bg, { t, selected, cursor }));
+}
+
+// The row's spans with the search's matches marked (the same spans when none).
+function marked(list, index, ctx) {
+  const hits = ctx.search?.byRow.get(index);
+  return hits ? markSpans(list, hits, ctx.search.cur) : list;
+}
+
+// A row's lines (wrap.js wrapRow) as elements: one line is the spans as they
+// are; more are stacked, each ROW high (the continuation lines start with a
+// blank as wide as the gutter).
+function lineEls(lines, rowBg, sctx) {
+  if (lines.length === 1) return spans(lines[0], rowBg, sctx);
+  return [v_flex().flex_1().min_w(0).children(lines.map((l) => h_flex().h(ROW).flex_none().children(spans(l, rowBg, sctx))))];
 }
 
 // One row's spans as boxes, each in the colours it is drawn in: a span tinted
@@ -158,7 +191,8 @@ export function renderRow(item, ctx) {
 // a colour too dim on what's behind it is lifted (readable).
 export function spans(list, rowBg, { t, selected, cursor }) {
   return list.map(([text, fg, bg]) => {
-    const own = Boolean(bg) && !selected && bg !== rowBg;
+    // (A search match shows on a selected row too.)
+    const own = Boolean(bg) && ((!selected && bg !== rowBg) || bg === "@find" || bg === "@find_cur");
     const behind = [selected ? t.selection : rowBg && color(rowBg, t), cursor, own && color(bg, t)].filter(Boolean);
     const span = div().flex_none().child(text.replace(/ /g, "\u00a0"));
     return span.when(Boolean(fg), (e) => e.text_color(readable(color(fg, t), behind, t))).when(own, (e) => e.bg(color(bg, t)));
@@ -166,36 +200,60 @@ export function spans(list, rowBg, { t, selected, cursor }) {
 }
 
 // A side-by-side row: the old column and the new one, each clipped at its own
-// edge. The cursor's wash and bar and the selection run across both.
+// edge (a long line wraps in its column: the taller side sets the row's height).
+// The cursor's wash and bar and the selection run across both. `ctx.split`
+// gives the old column's width; the border of the two is a handle that a drag
+// moves (main.js).
 function pairRow(item, ctx) {
   const { t, selected, cursor } = ctx;
   const { index, pair } = item;
-  const column = (row, old) =>
+  const lines = (row, old, cols, at) => (row ? wrapRow(marked(old ? oldColumn(row) : row.s, at, ctx), cols) : null);
+  const left = lines(pair.left, true, ctx.wrap?.left ?? 0, item.li);
+  const right = lines(pair.right, false, ctx.wrap?.right ?? 0, item.ri);
+  const height = ROW * Math.max(1, left?.length ?? 1, right?.length ?? 1);
+  const column = (row, old, shown) =>
     div()
       .relative()
       .flex()
-      .flex_1()
       .min_w(0)
-      .h(ROW)
+      .h(height)
       .overflow_hidden()
+      .when(old && Boolean(ctx.split), (e) => e.flex_none().w(ctx.split.left))
+      .when(!old || !ctx.split, (e) => e.flex_1())
       .when(!old, (e) => e.border_l(1).border_color(t.border))
       .when(!row, (e) => e.bg(`${String(t.foreground).slice(0, 7)}0a`))
       .when(Boolean(row?.bg), (e) => e.bg(color(row.bg, t)))
       .when(selected, (e) => e.bg(t.selection))
-      .children(row ? spans(old ? oldColumn(row) : row.s, row.bg, ctx) : []);
+      .children(row ? lineEls(shown, row.bg, ctx) : []);
   return h_flex()
     .id(`d${index}`)
     .relative()
     .w_full()
-    .h(ROW)
+    .h(height)
     .flex_none()
     .overflow_hidden()
-    .child(column(pair.left, true))
-    .child(column(pair.right, false))
+    .child(column(pair.left, true, left))
+    .child(column(pair.right, false, right))
     .when(Boolean(cursor), (e) =>
       e
         .child(div().absolute().inset_0().bg(cursor))
         .child(div().absolute().top_0().bottom_0().left_0().w(2).bg(ctx.focused ? t.accent : t.dim)))
+    .when(Boolean(ctx.split && ctx.onSplitDown), (e) =>
+      e.child(
+        div()
+          .id(`split${index}`)
+          .absolute()
+          .top_0()
+          .bottom_0()
+          .left(ctx.split.left - 3)
+          .w(7)
+          .cursor_col_resize()
+          .on_mouse_down("left", (ev, cx) => {
+            cx.stop_propagation();
+            ctx.onSplitDown(ev, cx);
+          }),
+      ),
+    )
     .on_mouse_down("left", (e, cx) => ctx.onDown(index, e, cx))
     .on_mouse_move((_e, cx) => ctx.onMove(index, cx));
 }

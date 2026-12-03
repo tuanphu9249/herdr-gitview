@@ -13,12 +13,17 @@
 // list; m Diff, Preview (markdown, images, SVGs: preview.js) or Blame
 // (blame.js); in Blame b blames the file before the line's commit, enter opens
 // that commit's files in the list; | side by side
-// (a pane 900 px wide or more: sidebyside.js); w hides whitespace changes; p
-// sends the notes; esc clears. Commands: `gitview-diff.key:<key>`, `gitview-diff.note:<text>`,
+// (a pane 900 px wide or more: sidebyside.js; < and > move the border of the
+// two columns, = makes them equal, a drag does too: split.js); z wraps long
+// lines or cuts them at the edge (wrap.js); / searches the diff as you type
+// (search.js; enter keeps it, n and N step through the matches); w hides
+// whitespace changes; p sends the notes; esc clears. The wrap and the border
+// are kept for the next pane in shared "gitview.diffWrap" (on unless false) and
+// "gitview.diffSplit" (the old column's share, a number). Commands: `gitview-diff.key:<key>`, `gitview-diff.note:<text>`,
 // `gitview-diff.drag:<line>:<line>`, `gitview-diff.close`.
 
 import { View, div } from "gpui-kit";
-import { v_flex, TextareaState } from "gpui-base";
+import { v_flex, InputState, TextareaState } from "gpui-base";
 import { exec, focused, props, setShared, settings, shared, spaces, theme, window } from "herdr";
 import { Tracer, run } from "./telemetry.js";
 import { gv, message } from "./engine.js";
@@ -40,7 +45,11 @@ import * as diffs from "./diffview.js";
 import { beforeSpec, blameArgs, blameKey, blameRows, blameSpec } from "./blame.js";
 import { blameInfo, renderBlameRow } from "./blameview.js";
 import { NOTE_SCOPE, blameDisplay, blameNote, blameNotes, blameWhy, fileNote, markColour, previewNotes, previewWhy, selectionNote } from "./notes.js";
-import { MIN_WIDTH, indexOf, newSide, pairRows, rowsOf } from "./sidebyside.js";
+import { MIN_WIDTH, indexOf, newSide, pairRows, placeMap, rowsOf } from "./sidebyside.js";
+import { HALF, clampShare, columnWidths, dragShare, splitKey, stepShare } from "./split.js";
+import { TEXT_SIZE, cellsIn, pageRows } from "./wrap.js";
+import { countLine, findIn, firstFrom, inOrder, stepFrom } from "./search.js";
+import { searchBar } from "./searchbar.js";
 
 const EMPTY = { rows: [] };
 
@@ -56,15 +65,20 @@ const MODE_OPTIONS = {
 // Keys that move: in Blame they move its lines.
 const moving = (run) => (v, cx) => (v.inPreview() ? v.flash.set("that works in Diff: m switches") : v.ready() ? run(v, cx) : null);
 const diffShown = (v) => !v.notDiff();
+// Keys of the diff only (search, wrap, the border): in Preview and Blame they say so.
+const inDiff = (run) => (v, cx) => (v.notDiff() ? v.flash.set("that works in Diff: m switches") : v.ready() ? run(v, cx) : null);
+// The wrap and the columns' border, as other panes left them (shared).
+const wrapPref = () => shared("gitview.diffWrap") !== false;
+const splitPref = () => clampShare(shared("gitview.diffSplit"));
 const blaming = (v) => v.inBlame();
 // The tab is a review's (this fork): notes are its comments.
 const reviewing = (v) => reviewOn(v.tab());
 
 // The pane's keys (keymap.js): the handling, the footer's keycaps and the
 // keys card.
-const KEYS = [
+export const KEYS = [
   { caps: ["j", "k"], label: "move", on: { j: moving((v) => v.line(1)), down: moving((v) => v.line(1)), k: moving((v) => v.line(-1)), up: moving((v) => v.line(-1)) } },
-  { caps: ["pageup", "pagedown"], label: "a page", on: { pagedown: moving((v) => v.line(v.page())), space: moving((v) => v.line(v.page())), pageup: moving((v) => v.line(-v.page())) } },
+  { caps: ["pageup", "pagedown"], label: "a page", on: { pagedown: moving((v) => v.line(v.page(1))), space: moving((v) => v.line(v.page(1))), pageup: moving((v) => v.line(-v.page(-1))) } },
   { caps: ["g", "G"], label: "top / bottom", on: { g: moving((v) => v.line(-Infinity)), home: moving((v) => v.line(-Infinity)), G: moving((v) => v.line(Infinity)), end: moving((v) => v.line(Infinity)) } },
   { caps: ["S"], label: "submit the review", rank: 0.5, when: reviewing, on: { S: (v, cx) => v.askReview("review-submit", cx) } },
   { caps: ["s"], label: "stage", rank: 1, on: { s: (v, cx) => v.act("stage", cx) } },
@@ -77,11 +91,16 @@ const KEYS = [
   { caps: ["J", "K"], label: "next / previous file", rank: 7, on: { J: (v, cx) => v.nextFile(1, cx), K: (v, cx) => v.nextFile(-1, cx) } },
   { caps: ["|"], label: "side by side", rank: 7.5, when: diffShown, on: { "|": (v, cx) => v.toggleSide(cx) } },
   { caps: ["w"], label: "hide whitespace changes", rank: 7.6, when: diffShown, on: { w: (v, cx) => v.toggleWs(cx) } },
+  { caps: ["/"], label: "search", rank: 6.5, when: diffShown, on: { "/": inDiff((v, cx) => v.openSearch(cx)) } },
+  { caps: ["n", "N"], label: "next / previous match", rank: 6.6, when: (v) => diffShown(v) && Boolean(v.query), on: { n: inDiff((v, cx) => v.nextMatch(1, cx)), N: inDiff((v, cx) => v.nextMatch(-1, cx)) } },
+  { caps: ["z"], label: (v) => (v.wrap ? "cut long lines" : "wrap long lines"), rank: 7.7, when: diffShown, on: { z: inDiff((v, cx) => v.toggleWrap(cx)) } },
+  { caps: ["<", ">"], label: "move the column border", rank: 7.8, when: (v) => diffShown(v) && v.sbs(), on: { "<": inDiff((v, cx) => v.moveSplit(-1, cx)), ">": inDiff((v, cx) => v.moveSplit(1, cx)) } },
+  { caps: ["="], label: "columns equal", rank: 7.9, when: (v) => diffShown(v) && v.sbs(), on: { "=": inDiff((v, cx) => v.moveSplit(0, cx)) } },
   { caps: ["x"], label: "discard", rank: 8, on: { x: (v, cx) => v.act("discard", cx) } },
   { caps: ["X"], label: "dismiss the review", rank: 8.9, when: reviewing, on: { X: (v, cx) => v.askReview("review-dismiss", cx) } },
   { caps: ["p"], label: "send notes", rank: 9, when: (v) => !reviewing(v), on: { p: (v, cx) => v.send(cx) } },
   { caps: ["r"], label: "reload", on: { r: (v, cx) => v.reload(cx) } },
-  { caps: ["escape"], label: (v) => (v.blameTrail.length && v.banchor === null ? "back to the later blame" : "clear the selection"), on: { escape: (v, cx) => v.escape(cx) } },
+  { caps: ["escape"], label: (v) => (v.blameTrail.length && v.banchor === null ? "back to the later blame" : v.query && diffShown(v) ? "clear the search" : "clear the selection"), on: { escape: (v, cx) => v.escape(cx) } },
   { caps: ["escape"], label: "back", rank: 4.6, when: (v) => v.inBlame() && v.blameTrail.length > 0, on: {} },
   { caps: ["?"], label: "all keys", on: { "?": (v) => toggleKeys("gitview: the diff pane", [{ title: "Diff pane", table: KEYS }], v) } },
 ];
@@ -123,6 +142,24 @@ export default class GitDiff extends View {
     this.unfold = false;
     this.side = diffSide(); // side by side wanted (shared: kept for the next pane); sbs() says whether it shows
     this.ws = diffWs(); // whitespace changes hidden
+    this.wrap = wrapPref(); // long lines wrap (shared: kept for the next pane)
+    this.split = splitPref(); // the old column's share of the width side by side (shared)
+    this.splitDrag = null; // {x, share}: the border is being dragged
+    // Search in the diff (search.js): `query` is what is typed; `found` the
+    // matches in this.diff (made when the query or the diff changes, never on a
+    // draw); `cur` the current one; `order` the matches in reading order in the
+    // layout shown.
+    this.searchInput = InputState.new({ placeholder: "Search the diff" });
+    this.searchOpen = false; // the bar shows (typing, or a search kept)
+    this.searching = false; // ... and its field has the keys
+    this.query = "";
+    this.found = null;
+    this.cur = null;
+    this.order = null;
+    this.searchInput.on("change", (_e, cx) => this.setQuery(this.searchInput.value(), cx));
+    this.searchInput.on("submit", (_e, cx) => this.keepSearch(cx));
+    this.searchInput.on("focus", (_e, cx) => { this.searching = true; cx.notify(); });
+    this.searchInput.on("blur", (_e, cx) => { this.searching = false; cx.notify(); });
     this.saidNarrow = false; // said once that the pane is too narrow for two columns
     this.width = shared("gitview.paneWidth") ?? 0; // the last pane's: a new pane lays out right away
     this.preview = null; // {view, kind, …} (preview.js), or {view, failed}
@@ -205,6 +242,15 @@ export default class GitDiff extends View {
       const was = this.sbs();
       this.side = !this.side;
       this.layoutChanged(was, cx);
+    }
+    // Another pane's wrap or border (not while this pane drags it).
+    if (wrapPref() !== this.wrap) {
+      this.keepCursorOnScreen();
+      this.wrap = !this.wrap;
+    }
+    if (!this.splitDrag && splitPref() !== this.split) {
+      this.keepCursorOnScreen();
+      this.split = splitPref();
     }
     if (blameOn() !== this.blameMode) {
       this.blameMode = blameOn();
@@ -571,6 +617,7 @@ export default class GitDiff extends View {
 
   // esc in Blame: back to the blame it came from; else it clears the selection.
   escape(cx) {
+    if (this.query && !this.notDiff()) return this.clearSearch(cx); // a kept search goes before the selection
     if (this.inBlame() && this.banchor !== null) {
       this.banchor = null; // the selection goes first, then the way back
       return;
@@ -636,6 +683,7 @@ export default class GitDiff extends View {
       // An untracked folder has no diff: nothing to ask, one line to say so.
       if (isFolderFile(view)) {
         this.diff = { rows: [], folder: true };
+        this.refind();
         this.diffView = view;
         this.diffArgs = null;
         this.lastBody = "diff";
@@ -659,6 +707,7 @@ export default class GitDiff extends View {
       } catch (e) {
         if (sameFile(this.view, view) && !sameFile(this.diffView, view)) {
           this.diff = { rows: [], error: message(e) }; // said in the body, after the flash too
+          this.refind();
           this.diffView = view;
         }
         throw e;
@@ -692,6 +741,7 @@ export default class GitDiff extends View {
       // Side by side the cursor stands on a display row's own engine row.
       this.cursor = this.snap(this.cursor);
       if (this.anchor !== null) this.anchor = this.snap(this.anchor);
+      this.refind(); // a search runs again on the new rows (an unfold, a reload)
       this.publishCursor();
     });
   }
@@ -827,6 +877,202 @@ export default class GitDiff extends View {
     this.publishCursor();
   }
 
+  // ---- wrap, the border of the columns -------------------------------------------
+
+  // The pane's zoom: window px per script px.
+  zoomNow() {
+    const z = Number(settings()?.zoom);
+    return Number.isFinite(z) && z > 0 ? z : 1;
+  }
+
+  // How many cells a line holds in each column now (wrap.js): {inline}, or
+  // {left, right} side by side; null with the wrap off.
+  wrapPlan() {
+    if (!this.wrap) return null;
+    const width = this.scriptWidth();
+    if (!this.sbs()) return { inline: cellsIn(width) };
+    const [left, right] = columnWidths(width, this.split);
+    return { left: cellsIn(left), right: cellsIn(right) };
+  }
+
+  // The two columns' widths in px side by side (the rows use these), else null.
+  columns() {
+    if (!this.sbs()) return null;
+    const [left, right] = columnWidths(this.scriptWidth(), this.split);
+    return { left, right };
+  }
+
+  // The rows are about to change height (the wrap, the width, the border): the
+  // cursor row stays where it is on the screen (draw puts it back).
+  keepCursorOnScreen() {
+    const offset = this.rowOffset(this.cursor);
+    if (offset !== null) this.pendingAnchor = { row: this.cursor, offset };
+  }
+
+  // `z`: long lines wrap, or are cut at the edge as before; kept for the next pane.
+  toggleWrap(cx) {
+    this.keepCursorOnScreen();
+    this.wrap = !this.wrap;
+    setShared("gitview.diffWrap", this.wrap);
+    this.flash.set(this.wrap ? "long lines wrap (z cuts them at the edge)" : "long lines are cut at the edge (z wraps them)");
+  }
+
+  // `<`, `>` (one step) and `=` (half and half: dir 0).
+  moveSplit(dir, cx) {
+    if (!this.sbs()) return this.flash.set(this.side ? `the border needs a pane ${MIN_WIDTH} px wide` : "the border is for side by side (|)");
+    const share = dir === 0 ? HALF : stepShare(this.split, dir);
+    this.setSplit(share, true);
+    this.flash.set(`old column ${Math.round(share * 100)}%, new ${Math.round((1 - share) * 100)}% (= makes them equal)`);
+  }
+
+  setSplit(share, save) {
+    if (share !== this.split) {
+      this.keepCursorOnScreen();
+      this.split = share;
+    }
+    if (save) setShared("gitview.diffSplit", share);
+  }
+
+  // A press on the border of a row (diffview.js): a drag begins; a double click
+  // makes the columns equal.
+  splitDown(e, cx) {
+    this.focusHere(cx);
+    if (e.click_count >= 2) {
+      this.splitDrag = null;
+      this.setSplit(HALF, true);
+    } else this.splitDrag = { x: e.position.x, share: this.split };
+    cx.notify();
+  }
+
+  // The pointer, anywhere in the window, while the border is held. A move that
+  // reports no left button means the release happened outside the window.
+  splitMove(e, cx) {
+    const drag = this.splitDrag;
+    if (!drag) return;
+    if (e.pressed_button !== "left") return this.splitEnd(cx);
+    const share = dragShare(drag.share, (e.position.x - drag.x) / this.zoomNow(), this.scriptWidth());
+    if (share === this.split) return;
+    this.setSplit(share, false);
+    cx.notify();
+  }
+
+  // The release: the border is kept for the next pane (one shared write).
+  splitEnd(cx) {
+    if (!this.splitDrag) return;
+    this.splitDrag = null;
+    this.setSplit(this.split, true);
+    cx.notify();
+  }
+
+  // ---- search ---------------------------------------------------------------------
+
+  // `/`: the bar's field, with the keys in it.
+  openSearch(cx) {
+    this.searchOpen = true;
+    cx.notify();
+    // The field is drawn only while the bar is open: a focus before its first
+    // frame goes nowhere (as the list's filter found), so the focus comes after
+    // the frame, and once more for a slow one.
+    cx.spawn(async (cx) => {
+      for (const wait of [30, 120]) {
+        await cx.sleep(wait);
+        if (!this.searchOpen || this.searching) return;
+        this.searchInput.focus();
+        cx.notify();
+      }
+    });
+  }
+
+  // What the field holds changed: the matches again, and the view goes to the
+  // first one at or after the cursor row.
+  setQuery(query, cx) {
+    if (query === this.query) return;
+    this.query = query;
+    this.refind();
+    const { list, place } = this.matchOrder();
+    const at = firstFrom(list, place, this.cursor);
+    if (list.length) this.showMatch(list[at < 0 ? 0 : at]);
+    cx.notify();
+  }
+
+  // The matches in this.diff for the query: made when the query or the diff
+  // changes. The current match stays on its place, else it is the first at or
+  // after the cursor; the view does not move.
+  refind() {
+    this.found = this.query ? findIn(this.diff.rows, this.query) : null;
+    this.order = null;
+    this.cur = null;
+    if (!this.found?.list.length) return;
+    const { list, place } = this.matchOrder();
+    const at = firstFrom(list, place, this.cursor);
+    this.cur = list[at < 0 ? 0 : at];
+  }
+
+  // The matches in reading order in the layout shown, with the display row of
+  // each engine row: made again when the matches or the layout change.
+  matchOrder() {
+    const pairs = this.sbs() ? this.pairs() : null;
+    const o = this.order;
+    if (o && o.found === this.found && o.pairs === pairs) return o;
+    const rows = pairs ? placeMap(pairs) : null;
+    const place = rows ? (r) => rows.get(r) ?? r : (r) => r;
+    this.order = { found: this.found, pairs, place, list: this.found ? inOrder(this.found.list, place) : [] };
+    return this.order;
+  }
+
+  // The cursor goes to a match; the view follows (in the middle when it was
+  // off the screen).
+  showMatch(m) {
+    const { place } = this.matchOrder();
+    const at = place(m.row);
+    this.cur = m;
+    this.cursor = at;
+    this.cursorMoved = true;
+    const box = this.rowBox(at);
+    const seen = box && box.top >= 0 && box.top + box.height <= this.scroll.height;
+    this.pendingReveal = seen ? null : { row: at, center: true };
+    this.publishCursor();
+  }
+
+  // `n` and `N`: the next and the previous match, round the ends.
+  nextMatch(dir, cx) {
+    if (!this.query) return this.flash.set("no search yet: / starts one");
+    const { list, place } = this.matchOrder();
+    if (!list.length) return this.flash.set("no match");
+    const { index, wrapped } = stepFrom(list, place, this.cursor, this.cur, dir);
+    this.showMatch(list[index]);
+    if (wrapped) this.flash.set(dir > 0 ? "no more matches: back at the first one" : "no earlier matches: at the last one");
+  }
+
+  // enter in the field: the search stays, the keys go back to the pane. An
+  // empty field is no search.
+  keepSearch(cx) {
+    if (!this.query) return this.clearSearch(cx);
+    this.searching = false;
+    this.focusHere(cx);
+    cx.notify();
+  }
+
+  // esc: no search, the bar goes, the keys are the pane's.
+  clearSearch(cx) {
+    this.query = "";
+    this.found = null;
+    this.cur = null;
+    this.order = null;
+    this.searchOpen = false;
+    this.searching = false;
+    this.searchInput.set_value("");
+    this.focusHere(cx);
+    cx.notify();
+  }
+
+  // Where row `i` is in the view: {top (px from the view's top), height}, null
+  // when it is not in the display.
+  rowBox(i) {
+    const at = this.display?.findIndex((d) => d.index === i) ?? -1;
+    return at >= 0 && this.scroll.offsets[at] !== undefined ? { top: this.scroll.offsets[at] - this.scroll.top, height: this.scroll.sizes[at] } : null;
+  }
+
   // `w`, or the header's button: whitespace-only changes out of the diff
   // (the engine's `--ignore-all-space`); kept for the next pane.
   toggleWs(cx) {
@@ -874,9 +1120,13 @@ export default class GitDiff extends View {
 
   // ---- actions --------------------------------------------------------------
 
-  // The lines a page moves.
-  page() {
-    return Math.max(1, Math.floor(((this.inBlame() ? this.bscroll.height : this.scroll.height) || 360) / diffs.ROW) - 2);
+  // The rows a page moves: the ones that fit in the view (two rows of it stay
+  // as they were), up (`dir` -1) or down. Wrapped rows are taller, so fewer.
+  page(dir = 1) {
+    const height = (this.inBlame() ? this.bscroll.height : this.scroll.height) || 360;
+    const rows = Math.max(1, Math.floor(height / diffs.ROW) - 2);
+    const at = this.inBlame() ? -1 : this.display?.findIndex((d) => d.index === this.cursor) ?? -1;
+    return at < 0 ? rows : pageRows(this.scroll.sizes, (i) => this.display[i].index !== undefined, at, dir, height - diffs.ROW * 2);
   }
 
   // enter: on a fold unfolds it; else nvim (from Preview: at line 1, or
@@ -1134,8 +1384,14 @@ export default class GitDiff extends View {
   // ---- keys -----------------------------------------------------------------
 
   key(e, cx) {
-    const k = keyName(e);
+    const k = splitKey(e) ?? keyName(e);
     if (!k) return false;
+    if (this.searching) {
+      // The field types; esc drops the search (enter's `submit` keeps it).
+      if (k !== "escape") return false;
+      this.clearSearch(cx);
+      return true;
+    }
     if (this.link && this.linkKey(k)) return true;
     if (this.pendingNote) {
       if (k !== "escape") return false; // the composer types
@@ -1241,7 +1497,7 @@ export default class GitDiff extends View {
   // What a render notices, woken in the kick task (never work from render).
   renderLook() {
     if (this.reviewAdopted !== (reviewIn(this.tab())?.adopted ?? 0)) this.kick();
-    if ((viewIn(this.tab())?.seq ?? 0) !== this.seq || isDark(theme().background) !== this.dark || this.loads.panesMoved() || diffSide() !== this.side || diffWs() !== this.ws || blameOn() !== this.blameMode) this.kick();
+    if ((viewIn(this.tab())?.seq ?? 0) !== this.seq || isDark(theme().background) !== this.dark || this.loads.panesMoved() || diffSide() !== this.side || diffWs() !== this.ws || blameOn() !== this.blameMode || wrapPref() !== this.wrap || (!this.splitDrag && splitPref() !== this.split)) this.kick();
   }
 
   // What the body shows: {kind: "diff" | "preview" | null, old}: the shown
@@ -1297,10 +1553,13 @@ export default class GitDiff extends View {
     // The display rows and their heights only when what they're made of
     // changed (a render comes on every wheel tick and any shared write).
     const pairs = this.sbs() ? this.pairs() : null;
-    const dispKey = [this.diff, notes.map((n) => `${n.id}:${n.text.length}`).join(), this.pendingNoteFor("diff") ? this.pendingNote.after : -1, pairs];
+    // The wrap (cells per line in each column) is part of what the heights are
+    // made of: a new width or border that changes it measures the rows again.
+    const plan = this.wrapPlan();
+    const dispKey = [this.diff, notes.map((n) => `${n.id}:${n.text.length}`).join(), this.pendingNoteFor("diff") ? this.pendingNote.after : -1, pairs, plan ? JSON.stringify(plan) : ""];
     if (!this.dispKey || dispKey.some((k, i) => k !== this.dispKey[i])) {
       this.display = diffs.displayRows(this.diff, notes, dispKey[2], pairs);
-      this.scroll.measure(this.display.map(diffs.rowSize));
+      this.scroll.measure(this.display.map((d) => diffs.rowSize(d, plan)));
       this.dispKey = dispKey;
     }
     if (this.pendingAnchor) {
@@ -1331,8 +1590,13 @@ export default class GitDiff extends View {
       onDown: (i, e, cx) => this.down(i, e, cx),
       onMove: (i, cx) => this.over(i, cx),
       onDeleteNote: (n, cx) => this.deleteNote(n, cx),
+      wrap: plan,
+      search: this.found && b.kind === "diff" ? { byRow: this.found.byRow, cur: this.cur } : null,
+      split: this.columns(),
+      onSplitDown: (e, cx) => this.splitDown(e, cx),
     };
     const display = this.display;
+    const searchShown = this.searchOpen && Boolean(this.view) && !this.notDiff();
     const modes = this.modes();
     const body = (!this.view
       ? v_flex().flex_1().items_center().justify_center().gap(4).text_color(t.dim)
@@ -1351,7 +1615,9 @@ export default class GitDiff extends View {
           .flex_col()
           .relative()
           .font_family(settings().font_family ?? "JetBrains Mono")
-          .text_size(12)
+          .text_size(TEXT_SIZE)
+          .on_window_mouse_move((e, cx) => this.splitMove(e, cx))
+          .on_window_mouse_up("left", (_e, cx) => this.splitEnd(cx))
           .child(this.scroll.view(t, (i) => diffs.renderRow(display[i], ctx)))
           .when(Boolean(this.diff.error || this.diff.empty || this.diff.binary || this.diff.folder), (e) =>
             e.child(div().absolute().top(10).px(14).text_color(this.diff.error ? t.ansi1 : t.dim).child(this.diff.error ? `Couldn't load the diff: ${this.diff.error}` : this.diff.folder ? "Untracked folder: no diff. Its files are not listed." : this.diff.binary ? "Binary file" : "No text changes")),
@@ -1372,6 +1638,7 @@ export default class GitDiff extends View {
       .on_size_change((size, cx) => {
         if (size.width === this.width) return;
         const was = this.sbs();
+        this.keepCursorOnScreen(); // the wrap follows the width: the rows change height
         this.width = size.width;
         if (Math.abs((shared("gitview.paneWidth") ?? 0) - size.width) > 20) setShared("gitview.paneWidth", Math.round(size.width));
         if (this.scriptWidth() >= MIN_WIDTH) this.saidNarrow = false;
@@ -1399,6 +1666,11 @@ export default class GitDiff extends View {
           : null,
         tags: [...(this.ws && this.width >= 420 && !this.inBlame() ? ["−whitespace"] : []), ...(this.inBlame() && this.blameAt ? [`before ${this.blameAt.rev.slice(0, 7)}`] : [])],
       }))
+      .when(searchShown, (e) => {
+        const order = this.matchOrder();
+        const text = countLine({ query: this.query, total: order.list.length, at: Math.max(0, order.list.indexOf(this.cur)), capped: Boolean(this.found?.capped), folds: (this.found?.folds ?? 0) > 0 });
+        return e.child(searchBar(t, { input: this.searchInput, text, typing: this.searching, onClear: (cx) => { this.clearSearch(cx); cx.notify(); } }));
+      })
       .child(body)
       .child(footer(t, {
         flash: this.flash.text,
