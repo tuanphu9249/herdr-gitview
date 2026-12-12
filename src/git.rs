@@ -987,11 +987,14 @@ impl Repo {
             .context("spawning git cat-file")?;
         // A few short lines fit the pipe buffer, so writing them all before
         // reading can't deadlock against git's output.
-        child
+        // A git that exits early (on another machine: hc lost the
+        // connection) closes its input, so the write can fail with a broken
+        // pipe. Its exit status and stderr say why; report that, not the pipe.
+        let wrote = child
             .stdin
             .take()
             .context("git cat-file stdin")?
-            .write_all(format!("{lines}\n").as_bytes())?;
+            .write_all(format!("{lines}\n").as_bytes());
         let out = child.wait_with_output()?;
         if !out.status.success() {
             bail!(
@@ -999,6 +1002,7 @@ impl Repo {
                 crate::remote::remote_error(&String::from_utf8_lossy(&out.stderr))
             );
         }
+        wrote.context("writing to git cat-file")?;
         Ok(out.stdout)
     }
 
@@ -1045,7 +1049,10 @@ impl Repo {
         let n = fetch.to_string();
         let skip = skip.to_string();
         let since = q.since.map(|s| format!("^{s}"));
-        let mut args = vec!["--literal-pathspecs", "log", "-z", "--decorate=full"];
+        // The path is one operand taken literally (`pathspec`), not the global
+        // `--literal-pathspecs`, which would reach hooks and filters too.
+        let literal = q.path.map(|p| pathspec(Path::new(p)));
+        let mut args = vec!["log", "-z", "--decorate=full"];
         args.extend(NO_DRIVERS);
         args.push("--format=%H%x00%P%x00%h%x00%an%x00%ad%x00%s%x00%ar%x00%D%x00");
         args.extend(["--date=short", "-n", &n, "--skip", &skip]);
@@ -1063,8 +1070,8 @@ impl Repo {
         if let Some(since) = &since {
             args.push(since);
         }
-        if let Some(path) = q.path {
-            args.extend(["--", path]);
+        if let Some(path) = &literal {
+            args.extend(["--", path.as_str()]);
         }
         let raw = self.git(&args)?;
         let mut commits = parse_log(&raw, q.path);
@@ -1088,6 +1095,8 @@ impl Repo {
         let mut args: Vec<&str> = overrides.iter().map(String::as_str).collect();
         args.extend(["blame", "--porcelain", "--no-textconv"]);
         args.extend(rev);
+        // A file name, not a pathspec: blame takes it as it is (no globs, and
+        // a `:(literal)` prefix would be part of the name).
         args.extend(["--", path]);
         Ok(String::from_utf8_lossy(&self.git(&args)?).into_owned())
     }
@@ -1176,7 +1185,7 @@ impl Repo {
         if paths.is_empty() {
             return Ok(());
         }
-        let owned: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into()).collect();
+        let owned: Vec<String> = paths.iter().map(|p| pathspec(p)).collect();
         let mut args = vec!["add", "--"];
         args.extend(owned.iter().map(String::as_str));
         self.git(&args)?;
@@ -1186,7 +1195,7 @@ impl Repo {
     /// Throw away a path's worktree changes, keeping what's staged
     /// (`git restore -- <path>`).
     pub fn restore_worktree(&self, p: &Path) -> Result<()> {
-        self.git(&["restore", "--", &p.to_string_lossy()])?;
+        self.git(&["restore", "--", &pathspec(p)])?;
         Ok(())
     }
 
@@ -1195,7 +1204,7 @@ impl Repo {
         if paths.is_empty() {
             return Ok(());
         }
-        let owned: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into()).collect();
+        let owned: Vec<String> = paths.iter().map(|p| pathspec(p)).collect();
         let mut args = vec!["restore", "--staged", "--"];
         args.extend(owned.iter().map(String::as_str));
         self.git(&args)?;
@@ -1204,7 +1213,7 @@ impl Repo {
 
     /// Throw away all changes to this entry (worktree + index), per kind.
     pub fn discard(&self, e: &FileEntry) -> Result<()> {
-        let path = e.path.to_string_lossy().to_string();
+        let path = pathspec(&e.path);
         match e.kind {
             ChangeKind::Conflicted => {
                 bail!("resolve the conflict in the editor first")
@@ -1218,7 +1227,7 @@ impl Repo {
                 let orig = e
                     .orig_path
                     .as_ref()
-                    .map(|p| p.to_string_lossy().to_string())
+                    .map(|p| pathspec(p))
                     .unwrap_or_else(|| path.clone());
                 self.git(&["restore", "--staged", "--", &orig, &path])?;
                 self.git(&["restore", "--", &orig])?;
@@ -1281,6 +1290,16 @@ impl Repo {
 }
 
 // ---- parsers (pure functions, unit-testable) ------------------------------
+
+/// A path operand that git takes as exactly this path. After `--` git still
+/// globs `*`, `?` and `[...]`, so `app/[slug]/page.tsx` would also hit
+/// `app/s/page.tsx`. Folders (`src/`, `.`) still cover what's under them.
+/// Per path, not the global `--literal-pathspecs`: that flag exports
+/// `GIT_LITERAL_PATHSPECS=1` to hooks and filters, whose own globs would then
+/// match nothing.
+fn pathspec(p: &Path) -> String {
+    format!(":(literal){}", p.to_string_lossy())
+}
 
 /// First line of a multi-line git error — git puts the news on top and the
 /// advice underneath, and a footer only has room for the news.

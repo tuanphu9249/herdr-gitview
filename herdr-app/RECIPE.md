@@ -173,6 +173,11 @@ of it out and brings back the stock Changes panel.
     draw. It keeps 5000 matches (the count then says "N+"). Folded lines are not
     searched; the count says "not in folded lines". Side by side a match in
     either column counts and its column is marked.
+  - With the lines cut (`z`) and the diff inline, upstream's sideways scroll
+    works: `h`/`l`, the arrows, shift+wheel and the bottom thumb (`Scroller`
+    with `horizontal`, `sidewaysOn` in main.js). Wrapped, or side by side, it
+    is off (`Scroller.setHorizontal(false)`): the keys do nothing, the thumb is
+    gone and the offset goes back to 0.
   - Blame draws its own rows (`blameview.js`) with one line each: it does not
     wrap. A Markdown Preview is not the diff's rows: it does not use this.
   Diff, Preview (when the file has one) and Blame. In Blame `j`/`k`, page keys,

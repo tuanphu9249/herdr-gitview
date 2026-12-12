@@ -125,6 +125,48 @@ test("z toggles the wrap, says so, keeps the choice for the next pane; the curso
   assert.equal(pane({ kept: { "gitview.diffWrap": false } }).wrap, false);
 });
 
+test("z and the sideways scroll: cut lines scroll sideways inline; wrapped, h/l do nothing and the offset goes back to 0", () => {
+  const p = pane({ width: 600 });
+  p.scroll.vw = 600; // (on_size_change doesn't run here)
+  p.draw(cx);
+  // Wrapped (the default): no sideways scroll, h/l do nothing.
+  assert.equal(p.sidewaysOn(), false);
+  assert.equal(p.scroll.horizontal, false);
+  press(p, "l");
+  assert.equal(p.scroll.left, 0);
+  // z cuts the lines: the long row's tail is reachable with l, h comes back.
+  press(p, "z");
+  p.draw(cx);
+  assert.equal(p.sidewaysOn(), true);
+  assert.equal(p.scroll.horizontal, true);
+  assert.ok(p.scroll.range() > p.scroll.vw, "the long row is wider than the pane");
+  press(p, "l");
+  press(p, "l");
+  assert.equal(p.scroll.left, 8 * p.col);
+  press(p, "h");
+  assert.equal(p.scroll.left, 4 * p.col);
+  // z again: wrapped, the offset is 0 and the keys do nothing.
+  press(p, "z");
+  assert.equal(p.wrap, true);
+  assert.equal(p.scroll.left, 0);
+  assert.equal(p.scroll.horizontal, false);
+  p.draw(cx);
+  press(p, "l");
+  assert.equal(p.scroll.left, 0);
+  // The keys card lists h/l only while they act.
+  const listed = (v) => cardOf([{ title: "Diff pane", table: KEYS }], v)[0].keys.some((k) => k.caps.includes("h"));
+  assert.equal(listed(p), false);
+  press(p, "z");
+  assert.equal(listed(p), true);
+  // Side by side (upstream has no sideways scroll there): off, even with the lines cut.
+  const w = pane({ width: 1200, side: true, kept: { "gitview.diffWrap": false } });
+  w.scroll.vw = 1200;
+  w.draw(cx);
+  assert.equal(w.sidewaysOn(), false);
+  press(w, "l");
+  assert.equal(w.scroll.left, 0);
+});
+
 test("a change of the pane's width keeps the cursor row on the screen", () => {
   const p = pane({ width: 600 });
   p.diff = { rows: [...ROWS, ...FILLER] };

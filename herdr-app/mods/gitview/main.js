@@ -16,7 +16,7 @@
 
 import { View } from "gpui-kit";
 import { v_flex, InputState, ScrollHandle, TextareaState } from "gpui-base";
-import { checking, exec, focused, home, notify, panes, props, settings, shared, spaces, theme, writeTextFile } from "herdr";
+import { checking, exec, focused, home, notify, panes, props, shared, spaces, theme, writeTextFile } from "herdr";
 import { Tracer, event, run } from "./telemetry.js";
 import { endTerminal, gv, labelled, message, onArgs } from "./engine.js";
 import { diffArgs, isDark, isFolderFile, isSha, sameFile, sameShown } from "./model.js";
@@ -34,6 +34,7 @@ import { History, openCommit } from "./history.js";
 import { LANE_W } from "./graphview.js";
 import { knowEditor, openNvim } from "./nvim.js";
 import { Scroller } from "./scroller.js";
+import { unzoom } from "./zoom.js";
 import { footer } from "./chrome.js";
 import { chipsFor, handleKey, runCommand, showKeys } from "./keys.js";
 import { MODES } from "./modes.js";
@@ -88,7 +89,7 @@ export default class GitList extends View {
       cx.notify();
     });
     this.commitInput.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
-    this.width = 0;
+    this.width = 0; // layout px
     this.mode = "files";
     this.viewId = DEFAULT_VIEW; // views.js: which file list (since, uncommitted, branch, committed)
     // `chosen`: the person picked the view (the menu, `w`). Until then a repo
@@ -1724,6 +1725,7 @@ export default class GitList extends View {
       spinner: this.loads.shown(),
       header: this.mode === "files" ? `${this.work?.status.scope ?? "-"} ${this.work?.files() ?? 0} files` : this.mode,
       selected: list?.row()?.key ?? null,
+      width: Math.round(this.width),
     };
   }
 
@@ -1766,9 +1768,7 @@ export default class GitList extends View {
       .track_focus(this.handle)
       .on_mouse_down("left", (_e, cx) => { this.focusHere(cx); cx.notify(); })
       .on_size_change((size, cx) => {
-        // Window px into the px the header's limits are written in (see scroller.js).
-        const z = Number(settings()?.zoom);
-        const width = size.width / (Number.isFinite(z) && z > 0 ? z : 1);
+        const width = unzoom(size.width);
         if (width === this.width) return;
         this.width = width;
         cx.notify();

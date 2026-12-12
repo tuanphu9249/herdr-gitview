@@ -116,6 +116,65 @@ expect '"$APP" do gitview.file:agent.txt >/dev/null && [ "$(view_of $TAB path)" 
 do_ gitview.click:config.toml
 expect '[ "$(view_of $TAB path)" = config.toml ]' "(config.toml in the pane again)"
 
+step "long lines: l / → scroll the diff sideways, so the tail of a clipped line comes into view (#26)"
+# Two files each with one line far wider than the pane (a tail token) and a
+# short control line, both added (the whole line is green insert tint). The
+# second, equally wide, is for the file-switch reset (its range is as big, so
+# the old offset would still be valid under a clamp: only a reset zeroes it).
+LONGLINE='{"a":"0000000000","b":"1111111111","c":"2222222222","d":"3333333333","e":"4444444444","f":"5555555555","g":"6666666666","h":"7777777777","i":"8888888888","j":"9999999999","TAILZZZEND":1}'
+printf '%s\n{"short":1}\n' "$LONGLINE" >"$S/wide.json"
+printf '%s\n{"short":2}\n' "$LONGLINE" >"$S/wide2.json"
+do_ gitview.key:r
+expect '"$APP" do gitview.click:wide.json >/dev/null && pane_on $TAB wide.json' "wide.json in the diff pane" 15
+# This fork wraps long lines by default; sideways scroll is for cut lines (z).
+do_ gitview-diff.key:z
+do_ gitview-diff.key:g # the top, where the long line is
+# The sideways offset and range the pane drew are in its trace (traceFields),
+# so the behaviour can be checked without hashing frames. The offset only
+# moves while the window draws (a covered window gets no input); so when no
+# frames, skip (don't record a passing no-op).
+if [ -n "${E2E_FOREGROUND:-}" ] && until_ drawn 5; then
+  shot 02c-wide-clipped 1.2
+  until_ '[ "$(diff_drew offsetX $TAB)" = 0 ]' 3
+  START=$(diff_drew offsetX $TAB)
+  [ "$START" = 0 ] && ok "the long line starts flush left (offsetX 0)" || fail "offsetX not 0 at the start: $START"
+  do_ gitview-diff.key:l
+  until_ '[ "$(diff_drew offsetX $TAB)" -gt 0 ]' 3 \
+    && ok "l raises the sideways offset" || fail "l did not raise the offset: $(diff_drew offsetX $TAB)"
+  for _ in $(seq 1 60); do do_ gitview-diff.key:l; done # far past the end: clamps
+  sleep 1.2
+  shot 02c-wide-scrolled 1.2
+  OFF=$(diff_drew offsetX $TAB); RANGE=$(diff_drew rangeX $TAB); VW=$(diff_drew viewW $TAB)
+  MAX=$((RANGE - VW))
+  [ -n "$OFF" ] && [ "$OFF" = "$MAX" ] \
+    && ok "enough l stops with the tail at the right edge (offset $OFF = range $RANGE - width $VW)" \
+    || fail "l did not clamp at the tail: offset $OFF, range-width $MAX (range $RANGE, width $VW)"
+  for _ in $(seq 1 60); do do_ gitview-diff.key:h; done
+  until_ '[ "$(diff_drew offsetX $TAB)" = 0 ]' 3 \
+    && ok "h returns the offset to 0" || fail "h did not return to 0: $(diff_drew offsetX $TAB)"
+  shot 02c-wide-back 1.2
+  # Scroll right again, then switch files: a different file resets to 0 (a
+  # clamp alone would keep the offset, since wide2's range is as large).
+  for _ in $(seq 1 60); do do_ gitview-diff.key:l; done
+  until_ '[ "$(diff_drew offsetX $TAB)" -gt 0 ]' 3 || fail "could not re-scroll before the file switch"
+  expect '"$APP" do gitview.click:wide2.json >/dev/null && pane_on $TAB wide2.json' "wide2.json in the diff pane" 15
+  do_ gitview-diff.key:g
+  until_ '[ "$(diff_drew offsetX $TAB)" = 0 ]' 3 \
+    && ok "another file resets the sideways offset to 0" || fail "the offset did not reset on another file: $(diff_drew offsetX $TAB)"
+  for _ in $(seq 1 60); do do_ gitview-diff.key:l; done
+  until_ '[ "$(diff_drew offsetX $TAB)" -gt 0 ]' 3 || fail "could not re-scroll before z"
+  do_ gitview-diff.key:z # wrapped again: no sideways offset
+  until_ '[ "$(diff_drew offsetX $TAB)" = 0 ]' 3 \
+    && ok "z wraps again and the sideways offset goes back to 0" || fail "the offset stayed after z: $(diff_drew offsetX $TAB)"
+else
+  do_ gitview-diff.key:z # (wrapped again for the steps after this one)
+  skip "the sideways scroll trace (no frames: needs E2E_FOREGROUND=1 and a drawing window)"
+fi
+rm -f "$S/wide.json" "$S/wide2.json"
+do_ gitview.key:r
+do_ gitview.click:config.toml
+expect '[ "$(view_of $TAB path)" = config.toml ]' "(config.toml in the pane again)"
+
 step "keys: the footer's ? (or the key ?) opens every key; ? or esc closes it"
 do_ gitview.key:?
 expect 'overlay_open gitview-keys' "? in the list opens the keys card"
@@ -703,6 +762,39 @@ for w in 280 300 900; do
   status_has '"errors": \[\]' && ok "no mod errors at $w px (list and tree)" || fail "mod errors at $w px: $("$APP" status)"
   shot "20-width-$w" 1.2
 done
+# Zoom: the host measures in zoomed px and the list must lay out in layout
+# px, so its width (its draw lines in the trace) is the same at every zoom.
+# Off by the zoom, the list stops short of its area and the width
+# breakpoints switch at the wrong panel width.
+list_width() {
+  cat "$TRD"/*-list-*.jsonl | python3 -c '
+import json, sys
+w = None
+for line in sys.stdin:
+    try: d = json.loads(line)
+    except ValueError: continue
+    if d.get("kind") == "draw" and d.get("tab") == sys.argv[1] and "width" in d: w = d["width"]
+print(w)' "$TAB"
+}
+if drawn; then
+  do_ layout.resize '{"id":"panel","px":340}'
+  expect '[ "$(panel_px)" = 340 ] && [ "$(list_width)" != None ]' "the panel is 340 px and the list traced its width" 5
+  sleep 1.5 # the trace's 1 s flush
+  W1=$(list_width)
+  for z in 0.9 1.25; do
+    echo "{\"zoom\": $z, \"theme\": \"graphite\", \"appearance\": \"dark\"}" >"$HERDR_APP_HOME/settings.json"
+    # Away and back, so the list is measured again at this zoom.
+    do_ layout.resize '{"id":"panel","px":380}'
+    expect '[ "$(list_width)" != "$W1" ]' "at zoom $z the list measured the panel again" 5
+    do_ layout.resize '{"id":"panel","px":340}'
+    expect 'w=$(list_width) && [ "$w" != None ] && [ $((w - W1)) -le 1 ] && [ $((W1 - w)) -le 1 ]' "at zoom $z the list lays out $W1 px wide at a 340 px panel, as at zoom 1" 5
+    echo "zoom $z: list width $(list_width) (zoom 1: $W1)" | tee -a "$LOG"
+    shot "20-zoom-$z" 1.2
+  done
+  echo '{"zoom": 1, "theme": "graphite", "appearance": "dark"}' >"$HERDR_APP_HOME/settings.json"
+else
+  echo "note: the private window isn't drawn, so the list isn't laid out: zoom step skipped" | tee -a "$LOG"
+fi
 do_ layout.resize '{"id":"panel","px":300}'
 do_ gitview.key:t
 echo '{"zoom": 1, "theme": "paper", "appearance": "light"}' >"$HERDR_APP_HOME/settings.json"
@@ -755,6 +847,11 @@ step "the trace: every copy's and the engine's lines in one folder, and trace.py
 do_ mod.open --name gitview-mark
 expect 'grep -qh "\"mod\":\"gitview-mark\".*\"kind\":\"mark\"" "$TRD"/*.jsonl && grep -qh "\"mod\":\"list\".*\"kind\":\"mark\"" "$TRD"/*.jsonl' "the mark command: a mark with its snapshot, and the list's own part (within its 1 s flush)" 10
 sleep 1.5 # the other copies' last lines
+# The commit (its body line) and the notes went in as gitview.commit: and
+# gitview-diff.note: commands: their text must not be in the trace.
+cat "$TRD"/*.jsonl >"$ART/trace-all.jsonl"
+grep -qF -e 'with a body line' -e 'please name x something meaningful' -e 'the message has several lines' "$ART/trace-all.jsonl" \
+  && fail "a commit message or a note body is in the trace" || ok "no commit message or note body in the trace"
 python3 "$REPO/herdr-app/tools/trace.py" "$TRD" >"$ART/trace.txt" 2>&1 || fail "trace.py: $(tail -3 "$ART/trace.txt")"
 python3 "$REPO/herdr-app/tools/trace.py" "$TRD" --around mark >"$ART/trace-mark.txt" 2>&1
 grep -q '"panes"' "$ART/trace.txt" && grep -q 'list/.* mark ' "$ART/trace-mark.txt" && ok "trace.py --around mark: the mark and the copies' snapshots" || fail "no mark in trace.py's output"

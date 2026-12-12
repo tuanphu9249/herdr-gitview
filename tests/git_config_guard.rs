@@ -7,8 +7,8 @@
 //! - an engine git call without `-c core.fsmonitor=false`, or a diff, log,
 //!   show or blame call that runs a textconv or an external diff driver;
 //! - blame of a working-tree file running the repo's clean filter;
-//! - blame or Preview reading a file through a link that leads out of the
-//!   repo, or refusing a link that stays inside.
+//! - blame or Preview reading a file through a link (out of the repo or in
+//!   it): a link reads as its target text, as git stores it, never followed.
 
 mod common;
 
@@ -227,7 +227,7 @@ fn status_diff_commit_files_and_log_run_no_fsmonitor_textconv_or_external_diff()
 
 #[cfg(unix)]
 #[test]
-fn blame_and_file_refuse_a_link_out_of_the_repo_and_read_one_inside() {
+fn blame_and_file_never_follow_a_link() {
     use std::os::unix::fs::symlink;
     let repo = fixture("guard-links");
     let d = &repo.dir;
@@ -241,19 +241,14 @@ fn blame_and_file_refuse_a_link_out_of_the_repo_and_read_one_inside() {
     std::fs::create_dir(d.join("sub")).unwrap();
     symlink(d.parent().unwrap(), d.join("sub/up")).unwrap();
 
+    // A link out of the repo: its target text, never the file behind it.
     let b = json(d, &["blame", "--path", "out.md"]);
-    let reason = b["refused"]
-        .as_str()
-        .unwrap_or_else(|| panic!("refused: {b}"));
-    assert!(
-        reason.contains("outside the repo") && !reason.contains('\n'),
-        "{reason}"
-    );
+    assert!(b["refused"].is_null(), "{b}");
     assert!(!b.to_string().contains("OUTSIDE-SECRET"), "{b}");
 
     let f = json(d, &["file", "--path", "out.md"]);
-    assert_eq!(f["kind"], "refused", "{f}");
-    assert!(f["reason"].as_str().unwrap().contains("outside the repo"));
+    assert_eq!(f["kind"], "text", "{f}");
+    assert_eq!(f["text"], outside.to_str().unwrap(), "{f}");
     assert!(!f.to_string().contains("OUTSIDE-SECRET"), "{f}");
 
     // A link to a folder out of the repo, and a file below it.
@@ -265,11 +260,11 @@ fn blame_and_file_refuse_a_link_out_of_the_repo_and_read_one_inside() {
             &format!("sub/up/{}", outside.file_name().unwrap().to_string_lossy()),
         ],
     );
-    assert_eq!(through["kind"], "refused", "{through}");
+    assert_eq!(through["kind"], "missing", "{through}");
 
-    // A link inside the repo still works.
+    // A link inside the repo reads as its target text too (as git has it).
     let inside = json(d, &["file", "--path", "in.txt"]);
     assert_eq!(inside["kind"], "text", "{inside}");
-    assert_eq!(inside["text"], "one\ntwo\n");
+    assert_eq!(inside["text"], "base.txt");
     let _ = std::fs::remove_file(outside);
 }

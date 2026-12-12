@@ -4,12 +4,12 @@
 // are in the repo.
 import { registerHooks } from "node:module";
 
-export const world = { shared: {}, spaces: [], panes: [], focused: null, props: null, runs: [], terminals: [], exec: null, config: null };
+export const world = { shared: {}, spaces: [], panes: [], focused: null, props: null, runs: [], terminals: [], exec: null, config: null, nextCommand: null };
 globalThis.__gvWorld = world;
 
 // Fresh state per test.
 export function reset({ spaces = [], panes = [], focused = null, props = null, layout = null } = {}) {
-  Object.assign(world, { shared: {}, spaces, panes, focused, props, layout, runs: [], terminals: [], exec: null, config: null });
+  Object.assign(world, { shared: {}, spaces, panes, focused, props, layout, runs: [], terminals: [], exec: null, config: null, nextCommand: null });
 }
 
 const HERDR = `
@@ -34,7 +34,7 @@ export const checking = () => false;
 export const writeTextFile = async () => null;
 export const exec = async (...a) => { if (w.exec) return w.exec(...a); throw new Error("no exec in unit tests"); };
 export const watchFolder = () => new Promise(() => {});
-export const nextCommand = () => new Promise(() => {});
+export const nextCommand = () => (w.nextCommand ? w.nextCommand() : new Promise(() => {}));
 export const readTextFile = async () => w.config ?? "";
 export const openOverlay = () => {};
 export const closeOverlay = () => {};

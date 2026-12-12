@@ -10,6 +10,7 @@ import { noteTag } from "./model.js";
 import { oldColumn } from "./sidebyside.js";
 import { markSpans } from "./search.js";
 import { lineCount, wrapRow } from "./wrap.js";
+import { unzoom } from "./zoom.js";
 
 export const ROW = 18;
 const NOTE_LINE = 16;
@@ -134,11 +135,64 @@ function readable(fg, behind, t) {
   return out;
 }
 
+// An invisible probe: ten "0"s in the diff's font (inherited here). It
+// reports one column's width in layout px (its measured width over ten);
+// `report(col, cx)` is called again on a font, size or zoom change.
+export function columnProbe(report) {
+  return div().absolute().top_0().left_0().opacity(0).flex_none().child("0".repeat(10)).on_size_change((size, cx) => report(unzoom(size.width) / 10, cx));
+}
+
+// The columns a glyph draws in a monospace font: most are one, East Asian
+// wide / full-width and emoji are two. A rough range test (no Unicode
+// tables): enough to keep a line of them from being cut on the right.
+function glyphColumns(cp) {
+  const wide =
+    (cp >= 0x1100 && cp <= 0x115f) || // Hangul Jamo
+    cp === 0x2329 || cp === 0x232a ||
+    (cp >= 0x2e80 && cp <= 0x303e) || // CJK radicals, Kangxi, punctuation
+    (cp >= 0x3041 && cp <= 0x33ff) || // Hiragana..CJK symbols
+    (cp >= 0x3400 && cp <= 0x4dbf) || // CJK Ext A
+    (cp >= 0x4e00 && cp <= 0x9fff) || // CJK Unified
+    (cp >= 0xa000 && cp <= 0xa4cf) || // Yi
+    (cp >= 0xac00 && cp <= 0xd7a3) || // Hangul syllables
+    (cp >= 0xf900 && cp <= 0xfaff) || // CJK compatibility
+    (cp >= 0xfe10 && cp <= 0xfe19) || // vertical forms
+    (cp >= 0xfe30 && cp <= 0xfe6f) || // CJK compatibility forms
+    (cp >= 0xff00 && cp <= 0xff60) || // full-width forms
+    (cp >= 0xffe0 && cp <= 0xffe6) || // full-width signs
+    (cp >= 0x1f300 && cp <= 0x1faff) || // emoji and pictographs
+    (cp >= 0x20000 && cp <= 0x3fffd); // CJK Ext B and beyond
+  return wide ? 2 : 1;
+}
+
+// The display columns of a string: each code point's glyph columns summed.
+export function displayColumns(text) {
+  let n = 0;
+  for (const ch of text) n += glyphColumns(ch.codePointAt(0));
+  return n;
+}
+
+// The widest row in display columns (its spans' text summed): what the
+// sideways range is built from, straight from the data (tabs reach the
+// spans already expanded to spaces, so a code-point count is exact for
+// them). Folds and empty rows count 0.
+export function widestColumns(rows) {
+  let max = 0;
+  for (const row of rows) {
+    let cols = 0;
+    for (const [text] of row.s ?? []) cols += displayColumns(text);
+    if (cols > max) max = cols;
+  }
+  return max;
+}
+
 // ctx: {t, cursor, selection: [a, b] | null, focused, composer (TextareaState),
 // pending (the note being written), onDown(index, event, cx), onMove(index, cx),
 // onDeleteNote(note, cx); this fork: wrap (the plan of rowSize, null: no wrap),
 // search ({byRow, cur}: the matches to mark, search.js), split ({left, right}:
-// the two columns' widths in px) and onSplitDown(event, cx)}
+// the two columns' widths in px) and onSplitDown(event, cx); offsetX: the
+// sideways offset px while long lines are cut and scroll sideways (main.js
+// sidewaysOn), null otherwise}
 export function renderRow(item, ctx) {
   const { t } = ctx;
   if (item.note) return noteCard(item.note, ctx);
@@ -150,6 +204,7 @@ export function renderRow(item, ctx) {
   if (item.pair) return pairRow(item, { ...ctx, selected, cursor });
   // (A fold is one line, as rowSize says.)
   const lines = row.k === "fold" ? [row.s] : wrapRow(marked(row.s, index, ctx), ctx.wrap?.inline ?? 0);
+  const offset = ctx.offsetX ?? null;
   return h_flex()
     .id(`d${index}`)
     .relative()
@@ -162,14 +217,25 @@ export function renderRow(item, ctx) {
     .when(selected, (e) => e.bg(t.selection))
     // The cursor: a faint wash of the text colour over the whole row (on top
     // of a green or red row too) and a 2 px bar, both laid over the row so
-    // nothing moves. Painted before the text, so the text stays on top.
+    // nothing moves. Painted before the text, so the text stays on top. The
+    // row tint, selection and bar stay in the visible width; only the text
+    // moves sideways.
     .when(Boolean(cursor), (e) =>
       e
         .child(div().absolute().inset_0().bg(cursor))
         .child(div().absolute().top_0().bottom_0().left_0().w(2).bg(ctx.focused ? t.accent : t.dim)))
     .on_mouse_down("left", (e, cx) => ctx.onDown(index, e, cx))
     .on_mouse_move((_e, cx) => ctx.onMove(index, cx))
-    .children(lineEls(lines, row.bg, { t, selected, cursor }));
+    // While long lines are cut and scroll sideways, the text sits in a layer
+    // pushed left by the sideways offset, so the tail of a line wider than the
+    // pane comes into view; the row clips it. Note cards and the composer
+    // aren't in this layer, so they keep the pane's width. (Wrapped, the text
+    // fits and stays in the row.)
+    .children(
+      offset === null
+        ? lineEls(lines, row.bg, { t, selected, cursor })
+        : [h_flex().absolute().top_0().bottom_0().left(-offset).items_center().children(lineEls(lines, row.bg, { t, selected, cursor }))],
+    );
 }
 
 // The row's spans with the search's matches marked (the same spans when none).

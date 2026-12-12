@@ -37,6 +37,7 @@ import { anchorOf, placeNotes, scopeKey, withQuote } from "./reviewmode.js";
 import { addComment, evaluateFile, removeComment, reviewIn, reviewOn } from "./reviewstore.js";
 import { editorLabel, knowEditor, openNvim } from "./nvim.js";
 import { Scroller } from "./scroller.js";
+import { unzoom } from "./zoom.js";
 import { diffHeader, footer } from "./chrome.js";
 import { actionFor, chipsOf, toggleKeys } from "./keymap.js";
 import { loadPreview, notesStrip, previewBody, previewKind } from "./preview.js";
@@ -52,6 +53,11 @@ import { countLine, findIn, firstFrom, inOrder, stepFrom } from "./search.js";
 import { searchBar } from "./searchbar.js";
 
 const EMPTY = { rows: [] };
+// One column's width (px) before the probe measures it (JetBrains Mono at
+// 12 px); replaced by the measured value on the first draw.
+const COL_FALLBACK = 7;
+// Room after the widest line, in columns (the sideways range's "+ pad").
+const PAD_COLS = 2;
 
 // The ways to show a file, as the header's switch names them.
 const MODE_OPTIONS = {
@@ -80,6 +86,9 @@ export const KEYS = [
   { caps: ["j", "k"], label: "move", on: { j: moving((v) => v.line(1)), down: moving((v) => v.line(1)), k: moving((v) => v.line(-1)), up: moving((v) => v.line(-1)) } },
   { caps: ["pageup", "pagedown"], label: "a page", on: { pagedown: moving((v) => v.line(v.page(1))), space: moving((v) => v.line(v.page(1))), pageup: moving((v) => v.line(-v.page(-1))) } },
   { caps: ["g", "G"], label: "top / bottom", on: { g: moving((v) => v.line(-Infinity)), home: moving((v) => v.line(-Infinity)), G: moving((v) => v.line(Infinity)), end: moving((v) => v.line(Infinity)) } },
+  // Main's sideways scroll (#26), while long lines are cut (z) in the inline
+  // layout; wrapped, the lines fit and these keys do nothing.
+  { caps: ["h", "l"], label: "scroll sideways", when: (v) => v.sidewaysOn(), on: { h: inDiff((v) => v.sideways(-1)), left: inDiff((v) => v.sideways(-1)), l: inDiff((v) => v.sideways(1)), right: inDiff((v) => v.sideways(1)) } },
   { caps: ["S"], label: "submit the review", rank: 0.5, when: reviewing, on: { S: (v, cx) => v.askReview("review-submit", cx) } },
   { caps: ["s"], label: "stage", rank: 1, on: { s: (v, cx) => v.act("stage", cx) } },
   { caps: ["u"], label: "unstage", rank: 2, on: { u: (v, cx) => v.act("unstage", cx) } },
@@ -124,7 +133,9 @@ export default class GitDiff extends View {
     this.tr.start(cx);
     this.place = panePlacement(props()); // props(): read here only (placement.js)
     this.handle = cx.focus_handle();
-    this.scroll = new Scroller("gitview-diff-rows");
+    this.scroll = new Scroller("gitview-diff-rows", { horizontal: true });
+    this.col = COL_FALLBACK; // one column's width (px), until the probe measures it
+    this.maxCols = 0; // the widest row in display columns (from the diff data)
     this.composer = TextareaState.new({ placeholder: "Note for the agent", rows: 3 });
     this.composer.on("submit", (_e, cx) => this.saveNote(this.composer.value(), cx));
     this.view = null; // what's shown (a view from the list), null: nothing
@@ -706,6 +717,7 @@ export default class GitDiff extends View {
         this.diffArgs = JSON.stringify(args);
       } catch (e) {
         if (sameFile(this.view, view) && !sameFile(this.diffView, view)) {
+          this.resetScroll(); // another file (its load failed): don't keep the old one's sideways offset
           this.diff = { rows: [], error: message(e) }; // said in the body, after the flash too
           this.refind();
           this.diffView = view;
@@ -726,7 +738,7 @@ export default class GitDiff extends View {
       if (line || !keep || another) {
         const at = line ? diff.rows.findIndex((r) => r.n === line) : diff.rows.findIndex((r) => r.k === "add" || r.k === "del");
         this.cursor = Math.max(0, at);
-        if (another) this.scroll.top = 0;
+        if (another) this.resetScroll();
         this.pendingReveal = { row: this.cursor, center: true }; // once `display` has these rows
       } else if (keepLines) {
         const at = this.rowOf(keepLines.cursor);
@@ -809,10 +821,16 @@ export default class GitDiff extends View {
 
   // ---- side by side and whitespace -------------------------------------------------
 
-  // The pane's width in the px a script writes (the window's divided by the app's zoom).
+  // The pane's width in the px a script writes (layout px: on_size_change
+  // converts it as it arrives, zoom.js unzoom).
   scriptWidth() {
-    const z = Number(settings()?.zoom);
-    return this.width / (Number.isFinite(z) && z > 0 ? z : 1);
+    return this.width;
+  }
+
+  // Main's sideways scroll is on while long lines are cut (z) and the diff
+  // shows inline (main has no side by side); wrapped, the lines fit.
+  sidewaysOn() {
+    return !this.wrap && !this.sbs();
   }
 
   // Whether the diff shows in two columns now: wanted, and the pane wide
@@ -879,12 +897,6 @@ export default class GitDiff extends View {
 
   // ---- wrap, the border of the columns -------------------------------------------
 
-  // The pane's zoom: window px per script px.
-  zoomNow() {
-    const z = Number(settings()?.zoom);
-    return Number.isFinite(z) && z > 0 ? z : 1;
-  }
-
   // How many cells a line holds in each column now (wrap.js): {inline}, or
   // {left, right} side by side; null with the wrap off.
   wrapPlan() {
@@ -913,6 +925,7 @@ export default class GitDiff extends View {
   toggleWrap(cx) {
     this.keepCursorOnScreen();
     this.wrap = !this.wrap;
+    this.scroll.setHorizontal(this.sidewaysOn());
     setShared("gitview.diffWrap", this.wrap);
     this.flash.set(this.wrap ? "long lines wrap (z cuts them at the edge)" : "long lines are cut at the edge (z wraps them)");
   }
@@ -950,7 +963,7 @@ export default class GitDiff extends View {
     const drag = this.splitDrag;
     if (!drag) return;
     if (e.pressed_button !== "left") return this.splitEnd(cx);
-    const share = dragShare(drag.share, (e.position.x - drag.x) / this.zoomNow(), this.scriptWidth());
+    const share = dragShare(drag.share, unzoom(e.position.x - drag.x), this.scriptWidth());
     if (share === this.split) return;
     this.setSplit(share, false);
     cx.notify();
@@ -1106,6 +1119,36 @@ export default class GitDiff extends View {
     this.bcursor = Math.min(n - 1, Math.max(0, this.bcursor + delta));
     this.revealBlame(this.bcursor, { margin: diffs.ROW * 2 });
     this.publishCursor();
+  }
+
+  // h/l and ←/→: scroll the rows sideways by 4 columns a press (the cursor
+  // stays on its line; only the view moves). on_key_down redraws after a
+  // handled key, so this one doesn't notify.
+  // Only while sidewaysOn (wrapped lines fit: nothing to reach).
+  sideways(dir) {
+    if (!this.sidewaysOn()) return;
+    this.scroll.scrollBy(dir * 4 * this.col);
+  }
+
+  // Another file is now shown: start vertical and sideways scroll at the
+  // top-left. Used by both the success and the error path of loadDiff.
+  resetScroll() {
+    this.scroll.top = 0;
+    this.scroll.resetX();
+  }
+
+  // The sideways content width, from the data: the widest row's display
+  // columns plus room, at one column's width. Redraws when it changed.
+  sizeContent(cx) {
+    if (this.scroll.setContent((this.maxCols + PAD_COLS) * this.col)) cx?.notify();
+  }
+
+  // One column's measured width (px), from the probe: on a font, size or
+  // zoom change it re-sizes the content and redraws.
+  setColumn(col, cx) {
+    if (!(col > 0) || col === this.col) return;
+    this.col = col;
+    this.sizeContent(cx);
   }
 
   // J/K: the next or previous file of the list.
@@ -1528,6 +1571,12 @@ export default class GitDiff extends View {
       mode: this.curMode(),
       spinner: this.loads.shown(),
       header: v ? `${v.letter ?? ""} ${v.path} +${v.add ?? 0} -${v.del ?? 0} ${v.scope}` : "Diff",
+      // The sideways scroll state (#26), so the e2e can watch it without
+      // hashing frames: the offset, the range, and the viewport width (the
+      // offset clamps at range - width, the tail at the right edge).
+      offsetX: Math.round(this.scroll.left),
+      rangeX: Math.round(this.scroll.range()),
+      viewW: Math.round(this.scroll.vw),
     };
   }
 
@@ -1556,10 +1605,17 @@ export default class GitDiff extends View {
     // The wrap (cells per line in each column) is part of what the heights are
     // made of: a new width or border that changes it measures the rows again.
     const plan = this.wrapPlan();
+    // Sideways only while the lines are cut inline (sidewaysOn); wrap or two
+    // columns turn it off and take the offset back to 0.
+    this.scroll.setHorizontal(this.sidewaysOn());
     const dispKey = [this.diff, notes.map((n) => `${n.id}:${n.text.length}`).join(), this.pendingNoteFor("diff") ? this.pendingNote.after : -1, pairs, plan ? JSON.stringify(plan) : ""];
     if (!this.dispKey || dispKey.some((k, i) => k !== this.dispKey[i])) {
       this.display = diffs.displayRows(this.diff, notes, dispKey[2], pairs);
       this.scroll.measure(this.display.map((d) => diffs.rowSize(d, plan)));
+      // The sideways range from the data: recomputed each time the diff
+      // changes, so it shrinks after a reload or a smaller font too.
+      this.maxCols = diffs.widestColumns(this.diff.rows);
+      this.scroll.setContent((this.maxCols + PAD_COLS) * this.col);
       this.dispKey = dispKey;
     }
     if (this.pendingAnchor) {
@@ -1587,6 +1643,10 @@ export default class GitDiff extends View {
       composer: this.composer,
       pending: this.pendingNote,
       uiFont: settings().ui_font ?? "Geist",
+      // Sideways scrolling: how far the text is pushed left (the tint,
+      // selection and cursor bar stay in the visible width); null while it's
+      // off (wrapped, or side by side).
+      offsetX: this.scroll.horizontal ? this.scroll.left : null,
       onDown: (i, e, cx) => this.down(i, e, cx),
       onMove: (i, cx) => this.over(i, cx),
       onDeleteNote: (n, cx) => this.deleteNote(n, cx),
@@ -1619,6 +1679,7 @@ export default class GitDiff extends View {
           .on_window_mouse_move((e, cx) => this.splitMove(e, cx))
           .on_window_mouse_up("left", (_e, cx) => this.splitEnd(cx))
           .child(this.scroll.view(t, (i) => diffs.renderRow(display[i], ctx)))
+          .child(diffs.columnProbe((col, cx) => this.setColumn(col, cx)))
           .when(Boolean(this.diff.error || this.diff.empty || this.diff.binary || this.diff.folder), (e) =>
             e.child(div().absolute().top(10).px(14).text_color(this.diff.error ? t.ansi1 : t.dim).child(this.diff.error ? `Couldn't load the diff: ${this.diff.error}` : this.diff.folder ? "Untracked folder: no diff. Its files are not listed." : this.diff.binary ? "Binary file" : "No text changes")),
           )
@@ -1636,11 +1697,12 @@ export default class GitDiff extends View {
       .on_mouse_down("left", (_e, cx) => { this.focusHere(cx); cx.notify(); })
       .on_mouse_up("left", (_e, cx) => this.up(cx))
       .on_size_change((size, cx) => {
-        if (size.width === this.width) return;
+        const width = unzoom(size.width);
+        if (width === this.width) return;
         const was = this.sbs();
         this.keepCursorOnScreen(); // the wrap follows the width: the rows change height
-        this.width = size.width;
-        if (Math.abs((shared("gitview.paneWidth") ?? 0) - size.width) > 20) setShared("gitview.paneWidth", Math.round(size.width));
+        this.width = width;
+        if (Math.abs((shared("gitview.paneWidth") ?? 0) - width) > 20) setShared("gitview.paneWidth", Math.round(width));
         if (this.scriptWidth() >= MIN_WIDTH) this.saidNarrow = false;
         this.layoutChanged(was, cx);
         cx.notify();

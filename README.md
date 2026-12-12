@@ -18,6 +18,10 @@ line you're on. You never leave Herdr.
 
 <img width="2560" height="1600" alt="image" src="https://github.com/user-attachments/assets/5dd57c9c-fad9-41af-8959-dda3fabc750c" />
 
+> **Pairs well with**
+> - [herdr-nvim](https://github.com/ChmaraX/herdr-nvim): a persistent nvim sidebar, one key away
+> - [herdr-chat](https://github.com/ChmaraX/herdr-chat): a native chat for Pi, Claude Code and Codex
+
 ## Features
 
 - **Takes over the Changes panel** - the tab bar's **Changes** button (or
@@ -284,6 +288,7 @@ The footer shows the keys that work right now; `?` lists them all.
 | `\|` | diff | Inline or side by side |
 | `w` | diff | Hide whitespace changes, or show them |
 | `z` | diff | Wrap long lines, or cut them at the edge (this fork; wrapped by default) |
+| `h` / `l` / `←` / `→` | diff, inline, long lines cut (`z`) | Scroll sideways; shift+wheel and a sideways swipe too |
 | `/` | diff | Search in the diff as you type; `enter` keeps it, `esc` clears it (this fork) |
 | `n` / `N` | diff, with a search | Next / previous match (this fork) |
 | `<` / `>` / `=` | diff, side by side | Move the border between the columns / half and half; the border can be dragged too (this fork) |
@@ -315,9 +320,9 @@ review can come from an agent, so none of them is trusted.
   of the config and turns it off for that one call. A test repo whose config
   names programs that write a marker file shows none of them runs
   (`tests/git_config_guard.rs`).
-- **A link out of the repo is not read.** Blame and Preview refuse a file whose
-  real place is outside the repo root, with a one-line reason. A link to a file
-  inside the repo is read as before.
+- **A link is never followed.** Blame and Preview show a symlink in the working
+  tree as its target path, the text git stores for it, wherever it points (in
+  the repo or out of it); a path through a linked folder is not there.
 - **A Markdown Preview makes no request and runs no HTML.** Raw HTML shows as
   text. An image that names a URL (http, https, `//host`, any scheme, an
   absolute path) is not loaded: it shows as a link. Images with a relative
