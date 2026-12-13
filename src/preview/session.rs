@@ -358,6 +358,7 @@ impl Session {
             "-C".to_string(),
             self.app.repo.root.display().to_string(),
         ];
+        full.extend(crate::remote::GIT_SAFE.map(str::to_string));
         full.extend(argv.iter().cloned());
 
         let mut envs = Vec::new();
@@ -389,6 +390,7 @@ impl Session {
         std::process::Command::new(crate::remote::git_bin())
             .arg("-C")
             .arg(&self.app.repo.root)
+            .args(crate::remote::GIT_SAFE)
             .args(["config", "--get", "core.editor"])
             .output()
             .map(|out| out.status.success() && !out.stdout.is_empty())

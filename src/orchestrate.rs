@@ -563,6 +563,7 @@ fn git_toplevel(dir: &Path) -> Option<PathBuf> {
     let out = Command::new(crate::remote::git_bin())
         .arg("-C")
         .arg(dir)
+        .args(crate::remote::GIT_SAFE)
         .args(["rev-parse", "--show-toplevel"])
         .output()
         .ok()?;

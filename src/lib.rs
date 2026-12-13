@@ -5,6 +5,7 @@ pub mod appjson;
 pub mod applayout;
 pub mod appsetup;
 pub mod ask;
+pub mod blame;
 pub mod config;
 pub mod deadline;
 pub mod editor;

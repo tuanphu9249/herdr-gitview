@@ -12,8 +12,9 @@
 //   `focus` (the pane takes the keyboard); `{empty: true, seq, showing}`
 //   when there's nothing to show.
 // - "gitview.ask": {<tab>: {seq, op, view, at}}: the diff pane asks the
-//   tab's list to stage, unstage or discard its file (`op`), or to show the
-//   next or previous one ("next", "prev": J/K). The answer removes it, and
+//   tab's list to stage, unstage or discard its file (`op`), to show the
+//   next or previous one ("next", "prev": J/K), or to open a commit's files
+//   ("commit": the Blame's enter; `commit`: {sha, short, subject}). The answer removes it, and
 //   one older than 10 s is ignored: shared state outlives the app, and a
 //   new list copy must never do an old ask again (a discard).
 // - "gitview.answer": {<tab>: {seq, msg}}: the list did the ask `seq` (and
@@ -47,11 +48,27 @@
 // - "gitview.paneWidth": px: the diff pane's last width (a new one lays out
 //   at it right away).
 // - "gitview.tree": the list shows folders as a tree.
+// - "gitview.bases": {"<machine or ''>:<repo root>": {ref, label}}: the base the
+//   person picked for the Branch view of that repo (bases.js); absent: the
+//   engine's own. The 50 repos written last.
+// - "gitview.viewed": [[key, stamp]]: the files marked viewed (viewed.js), the
+//   newest last, the 2000 newest kept; "gitview.viewedSeq": a number that moves
+//   with every write (a copy reads the list only when it moved);
+//   "gitview.hideViewed": the list hides the viewed files.
+// - "gitview.diffSide": the diff pane shows side by side; "gitview.diffWs": it
+//   hides whitespace changes (the engine's `--ignore-all-space`);
+//   "gitview.diffWrap": it wraps long lines (on unless this is false);
+//   "gitview.diffSplit": the old column's share of the width side by side
+//   (a number; absent: half);
+//   "gitview.blame": it shows Blame, not Diff or Preview, for the files it can.
+// - "gitview.reviews": {<tab>: record}: a review's state in a tab that
+//   `local-review` opened (this fork; reviewstore.js has the record). Such a
+//   tab has a list and a diff pane of its own, like cmd-g's.
 // - "gitview.own": {<space>: <tab>}: the space's gitview tab (cmd-g).
 // - "gitview.origins": {<space>: <tab>}: where cmd-g was pressed (it goes
 //   back there).
 
-import { setShared, shared, spaces } from "herdr";
+import { panes, setShared, shared, spaces } from "herdr";
 import { sameFile } from "./model.js";
 import { tracer } from "./telemetry.js";
 
@@ -97,11 +114,11 @@ export function askIn(tab) {
 }
 
 // Returns the ask's seq (after the last ask and the last answer: an answer
-// removes its ask).
-export function ask(tab, op, view) {
+// removes its ask). `extra`: more the op needs (the "commit" op's `commit`).
+export function ask(tab, op, view, extra = {}) {
   const all = onlyLive(shared("gitview.ask"), liveTabs());
   const seq = Math.max(all[tab]?.seq ?? 0, answerIn(tab)?.seq ?? 0) + 1;
-  setShared("gitview.ask", { ...all, [tab]: { seq, op, view, at: Date.now() } });
+  setShared("gitview.ask", { ...all, [tab]: { ...extra, seq, op, view, at: Date.now() } });
   tracer().line("state", { ask: op, seq, path: view?.path ?? null });
   return seq;
 }
@@ -138,6 +155,54 @@ export function treeMode() {
 export function setTreeMode(on) {
   setShared("gitview.tree", Boolean(on));
 }
+
+// The base picked for a repo's Branch view: {ref, label}, or null.
+export function basePick(on, root) {
+  return root ? (shared("gitview.bases") ?? {})[notesKey(on, root)] ?? null : null;
+}
+
+// `pick` null: the engine's own base again.
+export function setBasePick(on, root, pick) {
+  const key = notesKey(on, root);
+  const all = { ...(shared("gitview.bases") ?? {}) };
+  delete all[key];
+  if (pick) all[key] = { ref: pick.ref, label: pick.label };
+  setShared("gitview.bases", Object.fromEntries(Object.entries(all).slice(-50)));
+}
+
+// ---- viewed marks and the diff pane's toggles --------------------------------------
+
+export const viewedMarks = () => shared("gitview.viewed") ?? [];
+export const viewedSeq = () => shared("gitview.viewedSeq") ?? 0;
+
+// The list written back (the caller applied viewed.js withMarks to a fresh read).
+export function setViewedMarks(entries) {
+  setShared("gitview.viewed", entries);
+  setShared("gitview.viewedSeq", viewedSeq() + 1);
+}
+
+export const hideViewed = () => Boolean(shared("gitview.hideViewed"));
+export const setHideViewed = (on) => setShared("gitview.hideViewed", Boolean(on));
+
+export const diffSide = () => Boolean(shared("gitview.diffSide"));
+export const setDiffSide = (on) => setShared("gitview.diffSide", Boolean(on));
+
+// Wrapping is on until the person turns it off.
+export const diffWrap = () => shared("gitview.diffWrap") !== false;
+export const setDiffWrap = (on) => setShared("gitview.diffWrap", Boolean(on));
+
+// The border of the two columns (split.js clamps it): null when none was set.
+export const diffSplit = () => {
+  const s = shared("gitview.diffSplit");
+  return typeof s === "number" && Number.isFinite(s) ? s : null;
+};
+export const setDiffSplit = (share) => setShared("gitview.diffSplit", share);
+
+export const diffWs = () => Boolean(shared("gitview.diffWs"));
+export const setDiffWs = (on) => setShared("gitview.diffWs", Boolean(on));
+
+export const blameOn = () => Boolean(shared("gitview.blame"));
+export const setBlameOn = (on) => setShared("gitview.blame", Boolean(on));
 
 export function origins() {
   return shared("gitview.origins") ?? {};
@@ -239,9 +304,16 @@ export function removeNotes(key, ids) {
 
 // ---- cmd-g's tabs -----------------------------------------------------------
 
-// One of cmd-g's gitview tabs.
+// A tab of a review (reviewstore.js): it has a list and a diff pane of its own.
+export const isReviewTab = (tab) => Boolean(tab && (shared("gitview.reviews") ?? {})[tab]);
+
+// One of cmd-g's gitview tabs, or a review's: the Changes panel and its
+// diff panes stay out of them.
+// A tab with a gitview list pane of its own is one too, from the moment it
+// shows (a review's tab, built in the background, has no record yet: the
+// list writes it once it starts, a few frames later).
 export function isOwnTab(tab) {
-  return Object.values(shared("gitview.own") ?? {}).includes(tab);
+  return Object.values(shared("gitview.own") ?? {}).includes(tab) || isReviewTab(tab) || Boolean(tab && panes().some((p) => p.tab === tab && p.mod === "gitview"));
 }
 
 // The space's gitview tab (cmd-g), while it's there.

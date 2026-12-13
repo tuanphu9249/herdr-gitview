@@ -126,6 +126,8 @@ printf '%s\n{"short":1}\n' "$LONGLINE" >"$S/wide.json"
 printf '%s\n{"short":2}\n' "$LONGLINE" >"$S/wide2.json"
 do_ gitview.key:r
 expect '"$APP" do gitview.click:wide.json >/dev/null && pane_on $TAB wide.json' "wide.json in the diff pane" 15
+# This fork wraps long lines by default; sideways scroll is for cut lines (z).
+do_ gitview-diff.key:z
 do_ gitview-diff.key:g # the top, where the long line is
 # The sideways offset and range the pane drew are in its trace (traceFields),
 # so the behaviour can be checked without hashing frames. The offset only
@@ -159,7 +161,13 @@ if [ -n "${E2E_FOREGROUND:-}" ] && until_ drawn 5; then
   do_ gitview-diff.key:g
   until_ '[ "$(diff_drew offsetX $TAB)" = 0 ]' 3 \
     && ok "another file resets the sideways offset to 0" || fail "the offset did not reset on another file: $(diff_drew offsetX $TAB)"
+  for _ in $(seq 1 60); do do_ gitview-diff.key:l; done
+  until_ '[ "$(diff_drew offsetX $TAB)" -gt 0 ]' 3 || fail "could not re-scroll before z"
+  do_ gitview-diff.key:z # wrapped again: no sideways offset
+  until_ '[ "$(diff_drew offsetX $TAB)" = 0 ]' 3 \
+    && ok "z wraps again and the sideways offset goes back to 0" || fail "the offset stayed after z: $(diff_drew offsetX $TAB)"
 else
+  do_ gitview-diff.key:z # (wrapped again for the steps after this one)
   skip "the sideways scroll trace (no frames: needs E2E_FOREGROUND=1 and a drawing window)"
 fi
 rm -f "$S/wide.json" "$S/wide2.json"

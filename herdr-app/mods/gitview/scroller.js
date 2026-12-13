@@ -56,6 +56,16 @@ export class Scroller {
     return this.left !== before;
   }
 
+  // Sideways on or off (this fork: the diff pane's wrap turns it off). Off,
+  // the offset goes back to 0, the wheel only moves up and down and the bottom
+  // thumb is gone. Returns true when something changed.
+  setHorizontal(on) {
+    if (on === this.horizontal) return false;
+    this.horizontal = on;
+    if (!on) this.left = 0;
+    return true;
+  }
+
   // Another file: start sideways from 0 with a fresh range. Returns true
   // when something moved (so the caller can redraw).
   resetX() {
@@ -65,8 +75,18 @@ export class Scroller {
     return changed;
   }
 
+  // The heights of what `source` holds, measured once for that object: a
+  // long list is not measured again on every draw (`sizes()` is not called
+  // while `source` is the one measured last).
+  measureFor(source, sizes) {
+    if (this.source === source && this.sizes) return;
+    this.measure(sizes());
+    this.source = source;
+  }
+
   // Item heights.
   measure(list) {
+    this.source = null;
     const offsets = new Array(list.length + 1);
     offsets[0] = 0;
     for (let i = 0; i < list.length; i++) offsets[i + 1] = offsets[i] + list[i];
@@ -160,9 +180,9 @@ export class Scroller {
         const height = unzoom(size.height);
         const width = unzoom(size.width);
         const changed = height !== this.height || (this.horizontal && width !== this.vw);
+        this.vw = width; // kept while sideways is off too: right when it comes on
         if (!changed) return;
         this.height = height;
-        this.vw = width;
         this.clamp();
         this.clampX();
         cx.notify();

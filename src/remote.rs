@@ -44,6 +44,11 @@ pub fn git_bin() -> &'static OsStr {
     })
 }
 
+/// Put before the arguments of every git call. A repo's own config (an agent
+/// may have written it) can name a program for `core.fsmonitor`, and git runs
+/// it on `status` and `diff`; nothing of ours needs that daemon.
+pub const GIT_SAFE: [&str; 2] = ["-c", "core.fsmonitor=false"];
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Machine {
     #[default]
@@ -282,11 +287,13 @@ impl Machine {
                 cmd.arg("-C")
                     .arg(dir)
                     .env("GIT_OPTIONAL_LOCKS", "0")
+                    .args(GIT_SAFE)
                     .args(args);
                 cmd
             }
             Machine::On(m) => {
                 let mut argv = vec!["git", "--no-optional-locks"];
+                argv.extend(GIT_SAFE);
                 argv.extend(args);
                 Machine::hc_exec(m, dir, run, &argv)
             }
@@ -420,7 +427,24 @@ impl Machine {
     /// text's, as git has it. `-` when it's neither.
     /// One that can't be told (a failed call, a newline in the name) is a
     /// value never given before, so it never looks unchanged.
+    ///
+    /// Here (not on another machine) only the first [`FINGERPRINT_HASH_MAX`]
+    /// files are hashed. The rest get a stamp of their size and change time:
+    /// hashing reads every file, and a folder of 20,000 untracked files
+    /// (280 MB) made every status take over 2 s (seen 2026-12-01). Such a
+    /// stamp moves on a touch that keeps the content; that only draws a diff
+    /// again.
     pub fn fingerprints(&self, dir: &Path, paths: &[&Path]) -> Vec<String> {
+        if *self != Machine::Local || paths.len() <= FINGERPRINT_HASH_MAX {
+            return self.fingerprints_hashed(dir, paths);
+        }
+        let (hashed, stamped) = paths.split_at(FINGERPRINT_HASH_MAX);
+        let mut out = self.fingerprints_hashed(dir, hashed);
+        out.extend(stamped.iter().map(|p| stamp_local(dir, p)));
+        out
+    }
+
+    fn fingerprints_hashed(&self, dir: &Path, paths: &[&Path]) -> Vec<String> {
         let mut out = Vec::with_capacity(paths.len());
         for (names, asked) in batches(paths) {
             let mut argv = vec!["sh", "-c", FINGERPRINT, "sh"];
@@ -446,6 +470,31 @@ impl Machine {
             }));
         }
         out
+    }
+}
+
+/// How many files one status hashes here for their fingerprints.
+const FINGERPRINT_HASH_MAX: usize = 400;
+
+/// A file's size and change time as a fingerprint, a symlink's target text
+/// (never followed, the rule of [`worktree_entry`]), `-` when it's neither:
+/// what [`Machine::fingerprints`] gives past [`FINGERPRINT_HASH_MAX`].
+fn stamp_local(dir: &Path, path: &Path) -> String {
+    let full = match worktree_entry(dir, path) {
+        WorktreeEntry::File(full, _) => full,
+        WorktreeEntry::Link(target) => return format!("l{}", String::from_utf8_lossy(&target)),
+        WorktreeEntry::Missing => return "-".to_string(),
+    };
+    match std::fs::symlink_metadata(&full) {
+        Ok(m) if m.is_file() => {
+            let changed = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            format!("s{}m{changed}", m.len())
+        }
+        _ => "-".to_string(),
     }
 }
 
@@ -635,5 +684,40 @@ mod tests {
                 Some(None), // too big to count
             ]
         );
+    }
+
+    /// The script a remote read runs (here, in `sh`, in a folder): a file
+    /// inside reads, a link (out of the folder or in it) reads as its target
+    /// text, and a path through a linked folder is missing.
+    #[cfg(unix)]
+    #[test]
+    fn the_remote_read_script_never_follows_a_link() {
+        use std::os::unix::fs::symlink;
+        let base = std::env::temp_dir().join(format!("gv-read-script-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo = base.join("repo");
+        std::fs::create_dir_all(repo.join("sub")).unwrap();
+        std::fs::write(base.join("secret"), "S").unwrap();
+        std::fs::write(repo.join("a"), "A").unwrap();
+        symlink(base.join("secret"), repo.join("out")).unwrap();
+        symlink("a", repo.join("in")).unwrap();
+        symlink(&base, repo.join("sub/up")).unwrap();
+        let run = |name: &str| {
+            Command::new("sh")
+                .args(["-c", READ_AT_MOST, "sh", name, "100"])
+                .current_dir(&repo)
+                .output()
+                .unwrap()
+        };
+        let code = |name: &str| run(name).status.code();
+        assert_eq!(run("a").stdout, b"A");
+        assert_eq!(run("in").stdout, b"a");
+        assert_eq!(
+            run("out").stdout,
+            base.join("secret").as_os_str().as_encoded_bytes()
+        );
+        assert_eq!(code("sub/up/secret"), Some(MISSING));
+        assert_eq!(code("nope"), Some(MISSING));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

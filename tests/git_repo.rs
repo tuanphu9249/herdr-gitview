@@ -106,6 +106,25 @@ fn staged_unstaged_partial() {
     assert_eq!((partial.adds, partial.dels), (Some(2), Some(0))); // 1 staged + 1 unstaged
 }
 
+/// 320 untracked files in one folder (the list path: every file listed):
+/// only the first 300 are read for their line counts (a status of 20,000
+/// files took over 2 s when every one was read, seen 2026-12-01).
+#[test]
+fn untracked_line_counts_are_read_for_the_first_300_files_only() {
+    let t = fixture("untracked-stats-cap");
+    for i in 0..320 {
+        write(&t.dir, &format!("many/f{i:03}.txt"), "a\nb\n");
+    }
+    let entries = t.repo.worktree_status(true).unwrap();
+    let many: Vec<_> = entries
+        .iter()
+        .filter(|e| e.path.starts_with("many"))
+        .collect();
+    assert_eq!(many.len(), 320);
+    assert_eq!(many.iter().filter(|e| e.adds == Some(2)).count(), 300);
+    assert!(many[300..].iter().all(|e| e.adds.is_none()));
+}
+
 #[test]
 fn rename_untracked_spaces_binary() {
     let t = fixture("mixed");

@@ -20,7 +20,9 @@
 #     the Changes panel and in cmd-g's tab), gitview-diff (the diff pane),
 #     gitview-agents (send notes to an agent), gitview-sidebar (cmd-shift-g:
 #     show or hide the Changes panel with gitview, its diff pane with it),
-#     gitview-tab (cmd-g: gitview in a tab of its own), gitview-ask (the
+#     gitview-tab (cmd-g: gitview in a tab of its own), gitview-review (this
+#     fork: the tab `local-review` opens a diff review in, `local-review`
+#     being a separate tool), gitview-ask (the
 #     editor's "Save them?" dialog), gitview-keys (the keys card, ?),
 #     gitview-mark and gitview-tracing (the palette's "gitview: mark
 #     (something's wrong)" and "gitview: tracing on/off": the trace,

@@ -58,6 +58,12 @@
 //!   at `--head`; when it moved (or `--head` is missing), the base is
 //!   resolved again.
 //!   - FILE is `{path, orig, kind, letter, add, del, rev}`.
+//!   - Past 200 untracked files, each untracked folder is one FILE whose
+//!     `path` ends in `/` (`kind: "untracked"`, no `add` or `del`), as `git
+//!     status --untracked-files=normal` lists it; a folder with a tracked
+//!     file keeps listing its untracked files one by one. Under 200, every
+//!     file is listed. `stage` takes the folder as one path; it has no diff.
+//!     In branch scope the same, from `git ls-files --others --directory`.
 //!   - `rev` (16 hex digits, opaque) moves when anything the file's diffs
 //!     are made of may have. In worktree scope: what git status says of it
 //!     (XY, modes, HEAD and index object ids, a rename's source), plus the
@@ -81,9 +87,9 @@
 //!     that repo to skip it. Always `false` in branch scope.
 //! - `diff --repo DIR --path P --kind K [--orig P] [--cached]
 //!   [--merge-base SHA --base LABEL] [--commit SHA] [--theme dark|light]
-//!   [--unfold] [--unless HASH] [--on M]` → `{rows: [{k, o, n, m, bg, s}],
-//!   truncated, first_change, empty, binary, hash}`: rows as the TUI
-//!   renders them; the palette's tints come as roles (`@ins`, `@del`,
+//!   [--unfold] [--ignore-all-space] [--unless HASH] [--on M]` → `{rows:
+//!   [{k, o, n, m, bg, s}], truncated, first_change, empty, binary, hash}`:
+//!   rows as the TUI renders them; the palette's tints come as roles (`@ins`, `@del`,
 //!   `@ins_emph`, `@del_emph`, `@gutter`, `@fold`, `@fold_fg`) so the mod
 //!   paints them in the app's theme. `--cached`: HEAD vs index;
 //!   `--merge-base`: that commit vs the worktree; `--commit`: that commit's
@@ -92,7 +98,10 @@
 //!   theme, the context lines, the tab width, the engine's version), so the
 //!   same hash means the same reply. With `--unless` that hash: `{same:
 //!   true, hash}` and nothing else (the sides are read, nothing is
-//!   rendered).
+//!   rendered). `--ignore-all-space` (flag, as `git diff -w`): lines that
+//!   differ only in whitespace are unchanged lines, shown as the new side
+//!   has them; the reply then has `ignore_all_space: true` (an older binary
+//!   leaves it out and shows the whitespace changes).
 //! - `stage|unstage --repo DIR [--section changes|staged|conflicts] [--on M]
 //!   [--] PATH...` → `{ok, count}`: a folder covers what that section holds
 //!   under it (default: `changes` for stage, `staged` for unstage); a path
@@ -131,13 +140,48 @@
 //!   - `{kind: "missing"}`: the path isn't a file on that side (deleted,
 //!     not added yet, a folder, a root commit's parent).
 //!
+//!   A worktree symlink is never followed: it reads as its target path, the
+//!   text git stores for it (`kind: "text"`), wherever the target is; a path
+//!   through a linked folder is `missing`.
+//!
 //!   `bytes` is the file's size. On `--on M` the bytes come through `hc
 //!   exec` unchanged (it passes stdout through as is); a failed call is an
 //!   error, never `missing`.
-//! - `log --repo DIR [--merge-base SHA] [--limit N] [--on M]` →
-//!   `{commits: [{sha, short, subject, author, when, refs}]}`, newest first,
-//!   at most N (200). `--merge-base`: only `SHA..HEAD`. `when`: relative
-//!   (`3 days ago`); `refs`: decorations (`HEAD -> main`, `tag: v1`).
+//! - `log --repo DIR [--merge-base SHA] [--rev SHA] [--all] [--path P]
+//!   [--limit N] [--skip N] [--on M]` → `{commits: [COMMIT], more}`, newest
+//!   first, parents after their children (`--date-order`), at most N (default
+//!   200, at most 1000) after skipping S; `more`: there are commits past
+//!   these. `--merge-base`: only what SHA doesn't reach (`SHA..HEAD`, with
+//!   `--all` `--all ^SHA`). `--rev`: start at that commit (a hex id) instead
+//!   of HEAD. `--all`: every branch, tag and remote-tracking branch, not only
+//!   what HEAD reaches. `--path`: the commits that touched that file,
+//!   following renames (`git log --follow`, the path taken literally, no
+//!   globs); the order is then git's own.
+//!   - COMMIT is `{sha, short, subject, author, when, refs, parents,
+//!     decor}`. `when`: relative (`3 days ago`). `parents`: full shas, the
+//!     first parent first (none: a root commit). `refs`: decorations as git
+//!     prints them (`HEAD -> main`, `tag: v1`, `origin/main`). `decor`: the
+//!     same, told apart: `[{kind, name, current?}]`, `kind` one of `head` (a
+//!     detached HEAD), `branch`, `remote`, `tag`, `other`; `current`: the
+//!     branch HEAD is on.
+//!   - With `--path` each commit also has `path` (what the file was called
+//!     in that commit), `orig` (its name in the commit before, when that
+//!     commit renamed it, else `null`) and `letter` (`A`, `M`, `D`, `R`).
+//!     Pass `path` to `diff --commit SHA --path` and `orig` to `--orig`.
+//! - `blame --repo DIR --path P [--rev R] [--theme dark|light] [--on M]` →
+//!   `{path, rev, commits: [BLAMED], lines: [{c, s}], plain}`, or `{refused:
+//!   REASON}`: who last changed each line of P. Without `--rev` the working
+//!   tree's file (a line nobody committed has a commit with `uncommitted`);
+//!   `--rev R` (a hex id or `HEAD`, with an optional `^`) the file as it was
+//!   there. `lines[i].c` is the index into `commits` of line i+1, `s` its
+//!   `[text, colour]` runs (syntax colours, tabs expanded as in a diff;
+//!   `plain: true` when the file is too long to colour). BLAMED is `{sha,
+//!   short, author, time (seconds), subject, uncommitted, boundary (a root
+//!   commit), file (its path in that commit), previous: {sha, path} | null}`;
+//!   `previous` is what "blame before this change" asks for. Refused (never
+//!   an error): a file over 20,000 lines or 2 MiB, a binary file, a path that
+//!   is not there. A link is blamed as its target text, never followed. A
+//!   file git doesn't have yet is all `uncommitted`.
 //! - `commit-files --repo DIR --sha SHA [--on M]` → `{files: [FILE]}` (the
 //!   commit vs its first parent).
 //! - `nvim --repo DIR --path P --line N [--tab T] [--space S] [--shown
@@ -203,7 +247,9 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::git::{AppStatus, ChangeKind, CommitInfo, FileEntry, Repo, Scope, StageState};
+use crate::git::{
+    AppStatus, ChangeKind, CommitInfo, Decor, FileEntry, LogQuery, Repo, Scope, StageState,
+};
 use crate::ipc::{BranchBase, ShowReq};
 use crate::list::rows::Section;
 
@@ -270,6 +316,7 @@ fn dispatch(op: &str, a: &Args) -> Result<Value> {
         "unstage" => change_index(a, IndexOp::Unstage),
         "discard" => discard(a),
         "log" => log(a),
+        "blame" => blame(a),
         "commit-files" => commit_files(a),
         "commit" => commit(a),
         "file" => file(a),
@@ -299,7 +346,15 @@ struct Args {
 
 impl Args {
     fn parse(args: &[String]) -> Args {
-        const FLAGS: [&str; 5] = ["cached", "ignore-submodules", "root", "submit", "unfold"];
+        const FLAGS: [&str; 7] = [
+            "all",
+            "cached",
+            "ignore-all-space",
+            "ignore-submodules",
+            "root",
+            "submit",
+            "unfold",
+        ];
         let mut pairs = Vec::new();
         let mut positional = Vec::new();
         let mut it = args.iter();
@@ -477,6 +532,15 @@ struct CommitOut<'a> {
     author: &'a str,
     when: &'a str,
     refs: &'a [String],
+    parents: &'a [String],
+    decor: &'a [Decor],
+    /// A file's history only: see the module doc.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    orig: Option<Option<&'a str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    letter: Option<&'static str>,
 }
 
 impl<'a> From<&'a CommitInfo> for CommitOut<'a> {
@@ -488,6 +552,11 @@ impl<'a> From<&'a CommitInfo> for CommitOut<'a> {
             author: &c.author,
             when: &c.relative,
             refs: &c.refs,
+            parents: &c.parents,
+            decor: &c.decor,
+            path: c.file.as_ref().map(|f| f.path.as_str()),
+            orig: c.file.as_ref().map(|f| f.orig.as_deref()),
+            letter: c.file.as_ref().map(|f| letter(f.kind)),
         }
     }
 }
@@ -512,6 +581,15 @@ struct DiffOut {
     binary: bool,
     /// Of what the rows are made of; `--unless` it: `{same, hash}`.
     hash: String,
+    /// `"head"` when the new side was HEAD (`--to head`). A binary from
+    /// before that flag leaves it out (it ignores the flag), which is how the
+    /// mod knows the rows are not what it asked for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    to: Option<&'static str>,
+    /// `true` when `--ignore-all-space` was applied; an older binary leaves
+    /// it out, which is how the mod knows the rows still show whitespace.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    ignore_all_space: bool,
 }
 
 // ---- status -------------------------------------------------------------------
@@ -621,6 +699,27 @@ fn diff(a: &Args) -> Result<Value> {
             merge_base: merge_base.to_string(),
         });
     }
+    // `--to head`: the branch's commits only (merge-base → HEAD), with the
+    // working tree left out. Takes the branch pair above.
+    match a.value("to") {
+        None => {}
+        Some("head") if req.scope == Scope::Branch && req.commit.is_none() => req.to_head = true,
+        Some("head") => anyhow::bail!("--to head needs --merge-base and --base, and no --commit"),
+        Some(other) => anyhow::bail!("--to {other}: only `head` is known"),
+    }
+    // `--head <sha>` (with `--to head`): the HEAD the list was built from,
+    // not the live one. Hex only, a full object name: it ends up as a git
+    // rev, so nothing that reads as an option, a range or a ref name.
+    if let Some(sha) = a.value("head") {
+        if !req.to_head {
+            anyhow::bail!("--head needs --to head");
+        }
+        if !matches!(sha.len(), 40 | 64) || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            anyhow::bail!("--head {sha}: not a full commit sha");
+        }
+        req.head_sha = Some(sha.to_ascii_lowercase());
+    }
+    let ignore_space = a.flag("ignore-all-space");
     let (old, new) = crate::preview::worker::load_sides(&repo, &req).map_err(anyhow::Error::msg)?;
     // Everything the rows are made of; the same hash, the same rows.
     let hash = crate::appfile::digest(&[
@@ -633,13 +732,14 @@ fn diff(a: &Args) -> Result<Value> {
         },
         &cfg.context_lines.to_le_bytes(),
         &cfg.tab_width.to_le_bytes(),
+        if ignore_space { b"w" } else { b"" },
         old.as_bytes(),
         new.as_bytes(),
     ]);
     if a.value("unless") == Some(hash.as_str()) {
         return Ok(json!({ "same": true, "hash": hash }));
     }
-    let doc = crate::preview::worker::build_doc(&cfg, &req, &old, &new, MAX_ROWS);
+    let doc = crate::preview::worker::build_doc(&cfg, &req, &old, &new, MAX_ROWS, ignore_space);
     let text = doc.tagged_text();
     let rows = text
         .lines
@@ -676,6 +776,8 @@ fn diff(a: &Args) -> Result<Value> {
         empty: doc.is_empty,
         binary: doc.binary,
         hash,
+        to: req.to_head.then_some("head"),
+        ignore_all_space: ignore_space,
     })
 }
 
@@ -877,24 +979,79 @@ fn file(a: &Args) -> Result<Value> {
 /// What branch scope and history say before the first commit.
 const NO_COMMITS: &str = "no commits yet";
 
-/// Newest first; with `--merge-base`, only the commits on top of it.
+/// Commits `log` lists at most, whatever `--limit` says.
+const LOG_MAX: usize = 1000;
+
+/// Newest first, parents after their children; see the module doc.
 fn log(a: &Args) -> Result<Value> {
     let repo = a.repo()?;
     let limit = match a.value("limit") {
-        Some(n) => n.parse().context("--limit")?,
+        Some(n) => n.parse::<usize>().context("--limit")?.clamp(1, LOG_MAX),
         None => LOG_LIMIT,
     };
-    let commits = match a.value("merge-base") {
-        Some(mb) => repo.log_branch_commits(mb, limit),
-        None => repo.log_commits(limit),
+    let skip = match a.value("skip") {
+        Some(n) => n.parse().context("--skip")?,
+        None => 0,
+    };
+    for (flag, id) in [
+        ("merge-base", a.value("merge-base")),
+        ("rev", a.value("rev")),
+    ] {
+        if let Some(id) = id {
+            commit_id(flag, id)?;
+        }
+    }
+    let path = a.value("path");
+    if let Some(path) = path {
+        crate::appfile::inside(path)?;
+    }
+    // One more than asked: whether there is another page.
+    let query = LogQuery {
+        rev: a.value("rev"),
+        all: a.flag("all"),
+        since: a.value("merge-base"),
+        path,
+        limit: limit + 1,
+        skip,
+        date_order: path.is_none(),
     };
     // Asked only when git fails: an unborn branch has no history to show.
-    let commits = commits.or_else(|e| match repo.head_sha() {
-        None => bail!("{NO_COMMITS}, so no history"),
-        Some(_) => Err(e),
+    let mut commits = repo.log(&query).or_else(|e| match repo.head_sha() {
+        None if !query.all => bail!("{NO_COMMITS}, so no history"),
+        _ => Err(e),
     })?;
+    let more = commits.len() > limit;
+    commits.truncate(limit);
     let commits: Vec<CommitOut> = commits.iter().map(CommitOut::from).collect();
-    Ok(json!({ "commits": commits }))
+    Ok(json!({ "commits": commits, "more": more }))
+}
+
+/// `value` of `--flag` is a commit id or a range of two (it becomes a git
+/// argument: nothing that reads as an option).
+fn commit_id(flag: &str, value: &str) -> Result<()> {
+    let ok = (4..=64).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_hexdigit());
+    if ok {
+        Ok(())
+    } else {
+        bail!("--{flag} {value}: not a commit id")
+    }
+}
+
+fn blame(a: &Args) -> Result<Value> {
+    let repo = a.repo()?;
+    let mut cfg = config();
+    match a.value("theme") {
+        Some("light") => cfg.theme = crate::config::Theme::Light,
+        Some("dark") => cfg.theme = crate::config::Theme::Dark,
+        _ => {}
+    }
+    reply(crate::blame::blame(
+        &repo,
+        a.value("path").context("blame: --path")?,
+        a.value("rev"),
+        cfg.theme,
+        cfg.tab_width,
+    )?)
 }
 
 fn commit_files(a: &Args) -> Result<Value> {

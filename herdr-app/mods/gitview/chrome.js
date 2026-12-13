@@ -11,8 +11,9 @@ const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", 
 const ICONS = "mods/gitview/icons";
 const HEADER_H = 42;
 
-// A square icon button (default 22 px) with a tooltip. `onPress(cx)`.
-export function iconButton(t, id, icon, tip, onPress, { size = 22 } = {}) {
+// A square icon button (default 22 px) with a tooltip. `onPress(cx)`;
+// `active`: a switch that is on (raised, in the accent colour).
+export function iconButton(t, id, icon, tip, onPress, { size = 22, active = false } = {}) {
   return div()
     .id(id)
     .size(size)
@@ -22,8 +23,9 @@ export function iconButton(t, id, icon, tip, onPress, { size = 22 } = {}) {
     .justify_center()
     .rounded(6)
     .cursor_pointer()
-    .text_color(t.muted)
-    .hover((s) => s.bg(t.raised).text_color(t.foreground))
+    .when(active, (e) => e.bg(t.raised).text_color(t.accent))
+    .when(!active, (e) => e.text_color(t.muted))
+    .hover((s) => s.bg(t.raised).text_color(active ? t.accent : t.foreground))
     .tooltip(tip)
     .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
     .on_click((_e, cx) => {
@@ -62,8 +64,10 @@ export const spinner = (t, on = true) =>
 // name, both ending in "…". `folder: false` shows the name only; `grow:
 // false` takes only the width it needs (something follows it).
 export function pathLabel(t, path, { folder = true, bold = false, size, grow = true } = {}) {
-  const parts = path.split("/");
-  const name = parts.pop();
+  // An untracked folder's path ends in "/": its name keeps it.
+  const dir = path.endsWith("/");
+  const parts = (dir ? path.slice(0, -1) : path).split("/");
+  const name = parts.pop() + (dir ? "/" : "");
   return h_flex()
     .when(grow, (e) => e.flex_1())
     .when(!grow, (e) => e.flex_shrink(1))
@@ -89,12 +93,14 @@ function bar(t) {
   return h_flex().h(HEADER_H).flex_none().pl(14).pr(8).gap(8).items_center().border_b(1).border_color(t.border);
 }
 
-// The changed files: {status, files, notes, loading, wide, tree, onNotes, onTree, onLog}.
+// The changed files: {status, files, notes, loading, wide, control, tree, filter, onClearFilter,
+// onNotes, onTree, onLog}.
+// `control`: the view switch and the base picker (viewbar.js), in front of the branch.
+// `filter`: the typed filter, shown as a pill (a click clears it) while there is one.
 export function filesHeader(t, h) {
   const s = h.status;
-  const what = !s ? "gitview" : s.scope === "branch" ? `vs ${s.base?.label ?? "base"}` : "uncommitted";
   return bar(t)
-    .child(div().flex_none().font_semibold().child(what))
+    .child(h.control ?? div().flex_none().font_semibold().child(s ? "changes" : "gitview"))
     .child(
       h_flex()
         .flex_1()
@@ -105,6 +111,7 @@ export function filesHeader(t, h) {
     )
     .when(h.notes > 0, (e) => e.child(pill(t, `${h.notes} note${h.notes > 1 ? "s" : ""}`, { accent: true, id: "gitview-notes-pill", onPress: h.onNotes })))
     .children(lineCounts(t, h.add, h.del))
+    .when(Boolean(h.filter), (e) => e.child(pill(t, `/ ${h.filter.length > 12 ? `${h.filter.slice(0, 11)}…` : h.filter}`, { accent: true, id: "gitview-filter-pill", onPress: h.onClearFilter })))
     .child(pill(t, `${h.files} file${h.files === 1 ? "" : "s"}`))
     .child(spinner(t, h.loading))
     .when(h.wide, (e) =>
@@ -114,7 +121,8 @@ export function filesHeader(t, h) {
     );
 }
 
-// History, a commit, notes: ← title, detail, a pill, send.
+// History, a commit, notes: ← title, detail, a pill (or `pills`: [{text, id,
+// onPress, accent}]), send.
 export function subHeader(t, h) {
   return bar(t)
     .pl(6)
@@ -123,16 +131,18 @@ export function subHeader(t, h) {
     .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child(h.detail ?? ""))
     .children(lineCounts(t, h.add, h.del))
     .when(Boolean(h.pill), (e) => e.child(pill(t, h.pill, { id: "gitview-sub-pill", onPress: h.onPill })))
+    .children((h.pills ?? []).map((p) => pill(t, p.text, { id: p.id, onPress: p.onPress, accent: p.accent })))
     .child(spinner(t, h.loading))
     .when(Boolean(h.onSend), (e) => e.child(iconButton(t, "gitview-send", "send", "Send to an agent (p)", h.onSend)));
 }
 
-// Diff | Preview, the shown one raised; `onPick(preview, cx)`; `compact`:
-// icons (diff, eye) instead of the words.
-function segmented(t, preview, onPick, compact) {
-  const seg = (label, on, value) =>
+// What the diff pane can show of a file, the shown one raised: Diff, Preview
+// (markdown, images, SVGs), Blame. `options`: [{id, label, icon}];
+// `onPick(id, cx)`; `compact`: icons instead of the words.
+function segmented(t, { options, current, onPick, compact }) {
+  const seg = (o) =>
     div()
-      .id(`gitview-show-${label.toLowerCase()}`)
+      .id(`gitview-show-${o.id}`)
       .px(compact ? 4 : 7)
       .h(20)
       .flex()
@@ -140,10 +150,11 @@ function segmented(t, preview, onPick, compact) {
       .rounded(5)
       .text_size(11)
       .cursor_pointer()
-      .when(on, (e) => e.bg(t.raised).text_color(t.foreground))
-      .when(!on, (e) => e.text_color(t.muted).hover((s) => s.text_color(t.foreground)))
+      .when(o.id === current, (e) => e.bg(t.raised).text_color(t.foreground))
+      .when(o.id !== current, (e) => e.text_color(t.muted).hover((s) => s.text_color(t.foreground)))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click((_e, cx) => onPick(value, cx));
+      .on_click((_e, cx) => onPick(o.id, cx))
+      .child(compact ? icon(o.icon, 13, o.id === current ? t.foreground : t.muted) : o.label);
   return h_flex()
     .flex_none()
     .p(1)
@@ -151,15 +162,28 @@ function segmented(t, preview, onPick, compact) {
     .rounded(6)
     .border_1()
     .border_color(t.border)
-    .tooltip("Diff or Preview (m)")
-    .child(seg("Diff", !preview, false).child(compact ? icon("diff", 13, !preview ? t.foreground : t.muted) : "Diff"))
-    .child(seg("Preview", preview, true).child(compact ? icon("eye", 13, preview ? t.foreground : t.muted) : "Preview"));
+    .tooltip(`${options.map((o) => o.label).join(" or ")} (m)`)
+    .children(options.map(seg));
 }
 
-// The diff pane's: the file, its change, the scope tag, Diff | Preview
-// for a file that previews (`rich`: {preview, onPick, compact}), ×. `view` null:
-// "Diff". `onClose` null hides ×.
-export function diffHeader(t, view, { loading, onClose, rich }) {
+// The diff pane's: the file, its change, the scope tag, the switches (`toggles`:
+// [{id, icon, tip, on, onPress}]: side by side, whitespace; `tags`: what is on, in
+// words), the choice of what to show (`modes`: {options, current, onPick,
+// compact}, for a file with more than Diff), ×. `view` null: "Diff". `onClose`
+// null hides ×. The switches are of the diff: they show in Diff only.
+// `action` ({id, label, tip, onPress(cx)}): a button that shows only while it
+// applies (the Preview's "Note", this fork).
+export function diffHeader(t, view, { loading, onClose, modes, rich, toggles = [], tags = [], action = null }) {
+  // `rich` ({preview, onPick(preview, cx), compact}): the pane that only knows
+  // Diff and Preview.
+  if (!modes && rich) {
+    modes = {
+      options: [{ id: "diff", label: "Diff", icon: "diff" }, { id: "preview", label: "Preview", icon: "eye" }],
+      current: rich.preview ? "preview" : "diff",
+      onPick: (id, cx) => rich.onPick(id === "preview", cx),
+      compact: rich.compact,
+    };
+  }
   return bar(t)
     .when(!view, (e) => e.child(div().flex_1().font_semibold().text_color(t.muted).child("Diff")))
     .when(Boolean(view), (e) =>
@@ -167,9 +191,12 @@ export function diffHeader(t, view, { loading, onClose, rich }) {
         .child(letter(t, view.letter, 12))
         .child(pathLabel(t, view.path, { bold: true }))
         .children(lineCounts(t, view.add, view.del))
-        .child(pill(t, view.scope)),
+        .child(pill(t, view.scope))
+        .children(tags.map((tag) => pill(t, tag, { accent: true }))),
     )
-    .when(Boolean(view && rich), (e) => e.child(segmented(t, rich.preview, rich.onPick, rich.compact)))
+    .when(Boolean(view && (!modes || modes.current === "diff")), (e) => e.children(toggles.map((g) => iconButton(t, g.id, g.icon, g.tip, g.onPress, { active: g.on }))))
+    .when(Boolean(view && action), (e) => e.child(pill(t, action.label, { accent: true, id: action.id, onPress: action.onPress }).tooltip(action.tip)))
+    .when(Boolean(view && modes), (e) => e.child(segmented(t, modes)))
     .child(spinner(t, loading))
     .when(Boolean(onClose), (e) => e.child(iconButton(t, "gitview-diff-close", "x", "Close the diff", onClose)));
 }
